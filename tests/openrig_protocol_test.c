@@ -148,10 +148,12 @@ static void test_extended_parameter_snapshot(void)
     uint8_t message[OPENRIG_MAX_SYSEX_LENGTH];
     size_t length;
 
-    /* v1.3.60 Output Limiter (42 / 43), then two ids beyond this controller's range. */
+    /* v1.3.60 Output Limiter (42 / 43), v1.3.70 Knob Lock (44), then an id beyond this
+       controller's range. */
     payload[2 + 28] = 127;
     payload[2 + 29] = 117;
-    payload[2 + 30] = 99;
+    payload[2 + 30] = 64;
+    payload[2 + 31] = 99;
     openrig_protocol_state_init(&state);
     length = openrig_protocol_build_sysex(message, sizeof(message), OPENRIG_CMD_PARAMS,
                                          payload, sizeof(payload) - 1);
@@ -169,6 +171,88 @@ static void test_extended_parameter_snapshot(void)
     }
     assert(state.parameter_valid[42] && state.parameters[42] == 127);
     assert(state.parameter_valid[43] && state.parameters[43] == 117);
+    assert(state.parameter_valid[44] && state.parameters[44] == 64);
+}
+
+static size_t build_chain(uint8_t* message, size_t size, const uint8_t* payload, size_t length)
+{
+    size_t built = openrig_protocol_build_sysex(message, size, OPENRIG_CMD_CHAIN, payload, length);
+    assert(built > 0);
+    return built;
+}
+
+static void test_chain_routing(void)
+{
+    /* Reference vector from OpenRig test_controller_proto.c (FW 1.3.77+). */
+    static const uint8_t reference[] =
+    {
+        5, 14,
+        0, 1, 9, 10, 2, 4, 3, 12, 13, 5, 6, 11, 7, 8,
+        0, 0, 1, 1, 2, 3, 1, 3, 3, 0, 1, 2, 1, 2,
+        1, 1, 45, 96, 102, 32, 96, 1, 64
+    };
+    OpenRigProtocolState state;
+    uint8_t payload[sizeof(reference) + 1];
+    uint8_t message[OPENRIG_MAX_SYSEX_LENGTH];
+    size_t length;
+
+    assert(sizeof(reference) == 39);
+    openrig_protocol_state_init(&state);
+    state.active_slot = 5;
+    length = build_chain(message, sizeof(message), reference, sizeof(reference));
+    assert(length == 45);
+    assert(openrig_protocol_parse(&state, message, length) == OPENRIG_PARSE_OK);
+    assert(state.chain_known);
+    assert(state.chain.slot == 5);
+    assert(memcmp(state.chain.order, &reference[2], 14) == 0);
+    assert(memcmp(state.chain_order, &reference[2], 14) == 0);
+    assert(state.chain.lane[2] == OPENRIG_LANE_A && state.chain.lane[4] == OPENRIG_LANE_B);
+    assert(state.chain.lane[5] == OPENRIG_LANE_POST);
+    assert(state.chain.split_enabled == 1 && state.chain.split_type == 1);
+    assert(state.chain.crossover == 45);
+    assert(state.chain.level_a == 96 && state.chain.level_b == 102);
+    assert(state.chain.pan_a == 32 && state.chain.pan_b == 96);
+    assert(state.chain.split_flags == 1 && state.chain.blend == 64);
+    assert(state.parse_error_count == 0);
+
+    /* Minor-version extension bytes are ignored. A reply for another slot is kept but
+       does not replace the active preset's chain order. */
+    memcpy(payload, reference, sizeof(reference));
+    payload[0] = 6;
+    payload[2] = 1;
+    payload[3] = 0;
+    payload[sizeof(reference)] = 0x22;
+    length = build_chain(message, sizeof(message), payload, sizeof(payload));
+    assert(openrig_protocol_parse(&state, message, length) == OPENRIG_PARSE_OK);
+    assert(state.chain.slot == 6 && state.chain.order[0] == 1);
+    assert(state.chain_order[0] == 0);
+
+    /* Malformed replies leave the stored chain untouched. */
+    length = build_chain(message, sizeof(message), reference, sizeof(reference) - 1);
+    assert(openrig_protocol_parse(&state, message, length) == OPENRIG_PARSE_TRUNCATED);
+
+    memcpy(payload, reference, sizeof(reference));
+    payload[1] = 13;
+    length = build_chain(message, sizeof(message), payload, sizeof(reference));
+    assert(openrig_protocol_parse(&state, message, length) == OPENRIG_PARSE_INVALID);
+
+    memcpy(payload, reference, sizeof(reference));
+    payload[3] = 0;
+    length = build_chain(message, sizeof(message), payload, sizeof(reference));
+    assert(openrig_protocol_parse(&state, message, length) == OPENRIG_PARSE_INVALID);
+
+    memcpy(payload, reference, sizeof(reference));
+    payload[2 + 14 + 3] = 4;
+    length = build_chain(message, sizeof(message), payload, sizeof(reference));
+    assert(openrig_protocol_parse(&state, message, length) == OPENRIG_PARSE_INVALID);
+
+    memcpy(payload, reference, sizeof(reference));
+    payload[0] = 16;
+    length = build_chain(message, sizeof(message), payload, sizeof(reference));
+    assert(openrig_protocol_parse(&state, message, length) == OPENRIG_PARSE_INVALID);
+
+    assert(state.parse_error_count == 5);
+    assert(state.chain.slot == 6 && state.chain.order[0] == 1 && state.chain.lane[3] == OPENRIG_LANE_A);
 }
 
 static void test_chain_order(void)
@@ -224,6 +308,15 @@ static void test_catalog_labels(void)
     assert(strcmp(model->parameter[3], "Presence") == 0);
     assert(strcmp(openrig_catalog_block_slot(3), "Amp 1") == 0);
     assert(strcmp(openrig_catalog_category_name(32), "Amp") == 0);
+
+    /* Added in OpenRig v1.5.15 (FW 1.3.73). */
+    model = openrig_catalog_find_model(10, 7);
+    assert(model != NULL && strcmp(model->name, "Shimmer Plate") == 0);
+    assert(strcmp(model->parameter[3], "Shimmer") == 0);
+    model = openrig_catalog_find_model(15, 0);
+    assert(model != NULL && strcmp(model->name, "Dynamic EQ") == 0);
+    assert(model->parameter_used_mask == 0x07);
+    assert(strcmp(openrig_catalog_category_name(15), "Dynamic EQ") == 0);
 }
 
 int main(void)
@@ -231,6 +324,7 @@ int main(void)
     test_frame_and_reassembly();
     test_state_messages();
     test_extended_parameter_snapshot();
+    test_chain_routing();
     test_chain_order();
     test_invalid_and_non_openrig_messages();
     test_catalog_labels();

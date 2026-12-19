@@ -38,7 +38,7 @@ extern "C" {
 #define OPENRIG_BLOCK_COUNT                 14
 #define OPENRIG_BLOCK_PARAMETER_COUNT       4
 #define OPENRIG_FIRST_PARAMETER_ID          14
-#define OPENRIG_LAST_PARAMETER_ID           43
+#define OPENRIG_LAST_PARAMETER_ID           44
 #define OPENRIG_PARAMETER_COUNT             (OPENRIG_LAST_PARAMETER_ID + 1)
 #define OPENRIG_MAX_SYSEX_LENGTH            512
 
@@ -53,11 +53,13 @@ enum OpenRigHostCommand
     OPENRIG_CMD_PARAMS_GET = 0x2D,
     OPENRIG_CMD_BLOCK_SET_PARAM = 0x30,
     OPENRIG_CMD_BLOCK_SET_ENABLE = 0x31,
+    OPENRIG_CMD_CHAIN_GET = 0x50,
 };
 
 enum OpenRigPedalCommand
 {
     OPENRIG_CMD_TUNER = 0x49,
+    OPENRIG_CMD_CHAIN = 0x4F,
     OPENRIG_CMD_PARAM = 0x5D,
     OPENRIG_CMD_PRESET = 0x5E,
     OPENRIG_CMD_ERROR = 0x5F,
@@ -75,6 +77,16 @@ enum OpenRigFeature
     OPENRIG_FEATURE_METERS = 1U << 2,
     OPENRIG_FEATURE_PRESET_NAMES = 1U << 3,
     OPENRIG_FEATURE_BLOCKS = 1U << 4,
+    OPENRIG_FEATURE_CHAIN = 1U << 5,
+};
+
+enum OpenRigLane
+{
+    OPENRIG_LANE_PRE,
+    OPENRIG_LANE_A,
+    OPENRIG_LANE_B,
+    OPENRIG_LANE_POST,
+    OPENRIG_LANE_COUNT
 };
 
 enum OpenRigStream
@@ -107,6 +119,23 @@ typedef struct
     uint8_t parameter[OPENRIG_BLOCK_PARAMETER_COUNT];
 } OpenRigBlock;
 
+// CHAIN 0x4F routing. lane[] is indexed by block id; the split fields are raw 0..127 values.
+typedef struct
+{
+    uint8_t slot;
+    uint8_t order[OPENRIG_BLOCK_COUNT];
+    uint8_t lane[OPENRIG_BLOCK_COUNT];
+    uint8_t split_enabled;
+    uint8_t split_type;
+    uint8_t crossover;
+    uint8_t level_a;
+    uint8_t level_b;
+    uint8_t pan_a;
+    uint8_t pan_b;
+    uint8_t split_flags;
+    uint8_t blend;
+} OpenRigChain;
+
 typedef struct
 {
     uint8_t hello_received;
@@ -129,6 +158,8 @@ typedef struct
     OpenRigBlock block[OPENRIG_BLOCK_COUNT];
     uint8_t chain_order[OPENRIG_BLOCK_COUNT];
     uint8_t blocks_known;
+    OpenRigChain chain;
+    uint8_t chain_known;
     uint8_t parameters[OPENRIG_PARAMETER_COUNT];
     uint8_t parameter_valid[OPENRIG_PARAMETER_COUNT];
     uint8_t parameters_known;

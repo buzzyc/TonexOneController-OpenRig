@@ -59,12 +59,13 @@ static void tick_range(OpenRigSession* session, uint32_t start_ms, uint32_t end_
         openrig_session_tick(session, now, capture_send, NULL);
 }
 
-static void connect(OpenRigSession* session)
+static void connect_with_features(OpenRigSession* session, uint8_t features)
 {
-    static const uint8_t hello_reply[] = { 1, 0, 0, 1, 3, 51, 16, 3, 14, 0x1F, 0, 1 };
+    uint8_t hello_reply[] = { 1, 0, 0, 1, 3, 51, 16, 3, 14, 0x1F, 0, 1 };
     uint8_t presets[2 + 16 * 2 + 8];
     size_t offset = 0;
 
+    hello_reply[9] = features;
     openrig_session_init(session);
     sent_count = 0;
     openrig_session_tick(session, 0, capture_send, NULL);
@@ -103,6 +104,25 @@ static void connect(OpenRigSession* session)
     feed(session, OPENRIG_CMD_PRESETS, presets, offset);
     assert(strcmp(session->protocol.preset[3].name, "Lead") == 0);
     sent_count = 0;
+}
+
+static void connect(OpenRigSession* session)
+{
+    connect_with_features(session, 0x1F);
+}
+
+static void feed_chain(OpenRigSession* session, uint8_t slot)
+{
+    uint8_t chain[2 + (2 * OPENRIG_BLOCK_COUNT) + 9] = { slot, OPENRIG_BLOCK_COUNT };
+
+    for (uint8_t index = 0; index < OPENRIG_BLOCK_COUNT; index++)
+    {
+        chain[2 + index] = index;
+        chain[2 + OPENRIG_BLOCK_COUNT + index] = (uint8_t)(index % OPENRIG_LANE_COUNT);
+    }
+    chain[2 + (2 * OPENRIG_BLOCK_COUNT)] = 1;
+    feed(session, OPENRIG_CMD_CHAIN, chain, sizeof(chain));
+    assert(session->protocol.chain_known && session->protocol.chain.slot == slot);
 }
 
 static void feed_blocks(OpenRigSession* session)
@@ -350,6 +370,95 @@ static void test_preset_switch_cancels_pending_edits(void)
     assert(!session.parameter_pending[14]);
 }
 
+static void test_chain_requested_once_per_blocks(void)
+{
+    OpenRigSession session;
+
+    connect_with_features(&session, 0x3F);
+    assert(!openrig_session_chain_loading(&session));
+
+    // BLOCKS follows every preset load; the routing is fetched once for it.
+    feed_blocks(&session);
+    assert(openrig_session_chain_loading(&session));
+    openrig_session_tick(&session, 1000, capture_send, NULL);
+    assert(sent_count == 1);
+    assert(sent[0].command == OPENRIG_CMD_CHAIN_GET && sent[0].length == 0);
+
+    // The reply itself never causes traffic.
+    feed_chain(&session, 3);
+    assert(!openrig_session_chain_loading(&session));
+    sent_count = 0;
+    tick_range(&session, 1010, 61010, 10);
+    assert(sent_count == 0);
+
+    // Back-to-back BLOCKS coalesce into one request, spaced at least 100 ms apart.
+    feed_blocks(&session);
+    feed_blocks(&session);
+    openrig_session_tick(&session, 70000, capture_send, NULL);
+    assert(sent_count == 1);
+    feed_blocks(&session);
+    openrig_session_tick(&session, 70010, capture_send, NULL);
+    openrig_session_tick(&session, 70099, capture_send, NULL);
+    assert(sent_count == 1);
+    openrig_session_tick(&session, 70100, capture_send, NULL);
+    assert(sent_count == 2);
+    assert(sent[1].command == OPENRIG_CMD_CHAIN_GET);
+
+    // A routing reply for the current slot is kept while a new one is fetched.
+    assert(!openrig_session_chain_loading(&session));
+
+    // A burst of pushed BLOCKS stays bounded by the request spacing.
+    sent_count = 0;
+    for (uint32_t now = 80000; now < 82000; now += 10)
+    {
+        feed_blocks(&session);
+        openrig_session_tick(&session, now, capture_send, NULL);
+    }
+    assert(sent_count <= 21);
+    for (size_t index = 0; index < sent_count; index++)
+        assert(sent[index].command == OPENRIG_CMD_CHAIN_GET);
+}
+
+static void test_chain_waits_for_active_slot_then_times_out(void)
+{
+    OpenRigSession session;
+
+    connect_with_features(&session, 0x3F);
+    feed_blocks(&session);
+    openrig_session_tick(&session, 1000, capture_send, NULL);
+    assert(sent_count == 1);
+
+    // A reply for a slot the pedal has since left does not end the wait.
+    feed_chain(&session, 7);
+    assert(openrig_session_chain_loading(&session));
+    tick_range(&session, 1010, 1500, 10);
+    assert(openrig_session_chain_loading(&session));
+
+    // Without a usable reply the UI falls back to the BLOCKS order; nothing is re-sent.
+    openrig_session_tick(&session, 1500, capture_send, NULL);
+    assert(!openrig_session_chain_loading(&session));
+    tick_range(&session, 1510, 30000, 10);
+    assert(sent_count == 1);
+}
+
+static void test_knob_lock_is_settable(void)
+{
+    OpenRigSession session;
+
+    connect(&session);
+    openrig_session_set_parameter(&session, 44, 64);
+    openrig_session_tick(&session, 1000, capture_send, NULL);
+    assert(sent_count == 1);
+    assert(sent[0].command == OPENRIG_CMD_SET_PARAM);
+    assert(sent[0].payload[0] == 44 && sent[0].payload[1] == 64);
+
+    // Ids beyond the public table are never sent.
+    sent_count = 0;
+    openrig_session_set_parameter(&session, 45, 64);
+    tick_range(&session, 1010, 2000, 10);
+    assert(sent_count == 0);
+}
+
 int main(void)
 {
     test_hello_retries_only_until_reply();
@@ -363,6 +472,9 @@ int main(void)
     test_parameter_edits_coalesce_and_rate_limit();
     test_block_edits_use_current_state_and_final_value();
     test_preset_switch_cancels_pending_edits();
+    test_chain_requested_once_per_blocks();
+    test_chain_waits_for_active_slot_then_times_out();
+    test_knob_lock_is_settable();
     printf("openrig session tests passed\n");
     return 0;
 }

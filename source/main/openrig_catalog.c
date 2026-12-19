@@ -10,9 +10,9 @@ distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
 WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 
 OpenRig catalog data reproduced from public tonex-one/nam-a2/docs/
-sysex-catalog.json at 2f80f2abd657311d6053be460985f0a1cd26b74e.
-The OpenRig data remains under the MIT License, Copyright (c) 2026
-askit.fun.
+sysex-catalog.json at 969ccf5459e603108dfb79a1f564633ab5819fe7
+(unchanged in v1.5.20-rc.1). The OpenRig data remains under the MIT
+License, Copyright (c) 2026 askit.fun.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -101,6 +101,7 @@ static const OpenRigCatalogModel k_models[] = {
     { 10, 4, "Ambient Shimmer (+1 Oct)", { "Decay", "Damping", "Mix", "Shimmer Amount" }, 0x0F },
     { 10, 5, "Studio Plate", { "Decay", "Damping", "Mix", "Stereo Width" }, 0x0F },
     { 10, 6, "Cloud", { "Decay", "Damping", "Mix", "Stereo Width" }, 0x0F },
+    { 10, 7, "Shimmer Plate", { "Decay", "Damping", "Mix", "Shimmer" }, 0x0F },
     { 11, 0, "Dreadnought", { "Body", "Tone", "Piezo", "Level" }, 0x0F },
     { 11, 1, "Jumbo", { "Body", "Tone", "Piezo", "Level" }, 0x0F },
     { 11, 2, "Parlor", { "Body", "Tone", "Piezo", "Level" }, 0x0F },
@@ -120,6 +121,7 @@ static const OpenRigCatalogModel k_models[] = {
     { 14, 5, "Octave (Hold)", { "Level", "Onset", "Sensitivity", "Drift" }, 0x0F },
     { 14, 6, "Octave + 5th (Hold)", { "Level", "Onset", "Sensitivity", "Drift" }, 0x0F },
     { 14, 7, "Two Octaves (Hold)", { "Level", "Onset", "Sensitivity", "Drift" }, 0x0F },
+    { 15, 0, "Dynamic EQ", { "Amount", "Level", "Threshold", "Unused" }, 0x07 },
     { 32, 0, "NAM A2-Lite Capture (.nam / .namb)", { "Input", "Output", "Mix", "Align Delay" }, 0x0F },
     { 32, 1, "Fender '65 Twin Reverb (Blackface Clean)", { "Preamp Gain", "Master", "Presence", "Level" }, 0x0F },
     { 32, 2, "Fender '59 Bassman Tweed (Warm Blues Breakup)", { "Preamp Gain", "Master", "Presence", "Level" }, 0x0F },
@@ -183,6 +185,7 @@ const char* openrig_catalog_category_name(uint8_t category)
         { 12, "Audio Freeze" },
         { 13, "Boost / Fuzz" },
         { 14, "Feedbacker" },
+        { 15, "Dynamic EQ" },
         { 32, "Amp" },
         { 33, "Cab" },
     };

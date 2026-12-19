@@ -298,6 +298,48 @@ enum OpenRigParseResult openrig_protocol_parse(OpenRigProtocolState* state, cons
             }
         } break;
 
+        case OPENRIG_CMD_CHAIN:
+        {
+            const size_t split_offset = 2 + (2 * OPENRIG_BLOCK_COUNT);
+            const uint8_t* order;
+            const uint8_t* lane;
+            uint16_t seen = 0;
+
+            if (payload_length < 2)
+                goto truncated;
+            if ((payload[0] >= OPENRIG_PRESET_COUNT) || (payload[1] != OPENRIG_BLOCK_COUNT))
+                goto invalid;
+            if (payload_length < (split_offset + 9))
+                goto truncated;
+
+            order = &payload[2];
+            lane = &payload[2 + OPENRIG_BLOCK_COUNT];
+            for (uint8_t index = 0; index < OPENRIG_BLOCK_COUNT; index++)
+            {
+                if ((order[index] >= OPENRIG_BLOCK_COUNT) || (lane[index] >= OPENRIG_LANE_COUNT))
+                    goto invalid;
+                seen |= (uint16_t)(1U << order[index]);
+            }
+            if (seen != ((1U << OPENRIG_BLOCK_COUNT) - 1U))
+                goto invalid;
+
+            state->chain.slot = payload[0];
+            memcpy(state->chain.order, order, OPENRIG_BLOCK_COUNT);
+            memcpy(state->chain.lane, lane, OPENRIG_BLOCK_COUNT);
+            state->chain.split_enabled = payload[split_offset] & 1U;
+            state->chain.split_type = payload[split_offset + 1] & 1U;
+            state->chain.crossover = payload[split_offset + 2];
+            state->chain.level_a = payload[split_offset + 3];
+            state->chain.level_b = payload[split_offset + 4];
+            state->chain.pan_a = payload[split_offset + 5];
+            state->chain.pan_b = payload[split_offset + 6];
+            state->chain.split_flags = payload[split_offset + 7];
+            state->chain.blend = payload[split_offset + 8];
+            state->chain_known = 1;
+            if (state->chain.slot == state->active_slot)
+                memcpy(state->chain_order, order, OPENRIG_BLOCK_COUNT);
+        } break;
+
         case OPENRIG_CMD_TUNER:
         {
             if (payload_length < 4)

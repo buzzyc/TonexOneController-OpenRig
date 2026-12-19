@@ -6,18 +6,25 @@ board in the DIY Pirate/Polar Max V1 enclosure, based on Builty commit `0a9a0fe`
 behavior remain unchanged. The screen has four touch-selectable views:
 
 1. **Stage:** current preset number and name (wraps to two lines, then ellipsis),
-   plus a read-only strip of the **enabled** blocks in signal-chain order with category
+   plus a read-only strip of the **enabled** blocks in processing order with category
    icons and colours (bypassed blocks are hidden; "All blocks bypassed" if none are on).
-   Chips stay a fixed size and are centred; with 10 or fewer blocks they widen so labels
-   fit. OpenRig's
-   public protocol only reports a linear chain order, so A/B parallel routing is shown
-   flattened in order.
+   Chips are centred and sized per column count, widening up to the full chip size so
+   labels fit. On OpenRig FW 1.3.78+ (v1.5.20), parallel presets are drawn as PRE
+   blocks, then Path A above Path B between split and merge nodes, then POST blocks,
+   with the split type (Y-split or crossover frequency, and B phase inversion) in the
+   caption. Older firmware has no `CHAIN_GET`, so the strip is shown flattened in
+   chain order.
 2. **Presets:** a 4×4 grid of named slots; tap a filled slot to load it.
-3. **Blocks:** the 14 blocks in signal-chain order with category icons and colours;
+3. **Blocks:** the 14 blocks in processing order with category icons and colours;
    tap a block to toggle it, long-press for its four catalog-labelled parameter knobs.
+   On parallel presets each card is tagged PRE, A, B or POST and the split type is
+   shown above the navigation bar.
 4. **Global:** pedal-wide settings: Volume, Input Trim (dB), Phones Boost and Output
    Limiter ceiling (dBFS) knobs; Bypass, Volume Source, Trails, Tuner Mute, Delay Kill
-   Dry and Limiter toggles. Limiter controls show N/A on OpenRig older than v1.3.60.
+   Dry, Limiter and Knob Lock toggles. Limiter controls show N/A on OpenRig older than
+   v1.3.60 and Knob Lock (parameter 44) N/A before v1.3.70. Knob Lock sends 64 / 0: on
+   FW 1.3.74+ it locks only the four pedal knobs, while 1.3.70–1.3.73 also locked ALT
+   and the footswitch at values above 85.
    Volume is only global when Volume Source is KNOB (OpenRig parameter 23, "Volume
    follows the knob"); on PRESET, OpenRig saves Volume per preset, so the Volume knob
    changes the current preset only. The legacy
@@ -61,6 +68,7 @@ therefore sends only:
 | On opening Blocks | One `BLOCKS_GET` |
 | On Stage, once per connection if blocks are unknown | One `BLOCKS_GET` (chain strip) |
 | On opening Global | One `PARAMS_GET` |
+| Each received `BLOCKS`, if `HELLO_REPLY` features bit 5 (CHAIN) is set | One `CHAIN_GET` (coalesced, at most one per 100 ms) |
 | Each footswitch preset step | `SELECT_PRESET` |
 | Preset grid tap | `SELECT_PRESET` |
 | Block or Global control change | `BLOCK_SET_ENABLE`, `BLOCK_SET_PARAM`, or `SET_PARAM` |
@@ -73,7 +81,12 @@ preset changes cancel unsent edits so they cannot leak into the next preset.
 Global reads accept older and newer `PARAMS` snapshots, ignoring parameters added
 after the controller's supported range.
 Nothing received from the pedal causes a request, except that a tuner turned on or
-off on the pedal itself is mirrored with one `SUBSCRIBE`. Requests queued by the
+off on the pedal itself is mirrored with one `SUBSCRIBE`, and a received `BLOCKS`
+is followed by one `CHAIN_GET` on firmware that supports it (the pedal pushes
+`BLOCKS` after every preset load but never pushes `CHAIN`). A `CHAIN` reply never
+causes a send. Until routing for the new preset arrives (at most 500 ms) Stage and
+Blocks show "Loading", so the flattened layout doesn't flash; without a reply they
+fall back to the `BLOCKS` order. Requests queued by the
 Builty control task, Wi-Fi config, or the TRS MIDI input are discarded while an
 OpenRig pedal is connected. It never sends `PING`, editor role 1, or any private
 command. Tap tempo is not included: the public protocol does not document a tap
@@ -127,6 +140,13 @@ python -m esptool --chip esp32s3 -b 460800 --before default-reset --after hard-r
 5. Open Global: values match the OpenRig app; test each knob and toggle.
 6. With all views idle, verify no traffic-related pedal LED flicker or preset
    snapback. Recheck tuner entry, tuning display, and exit.
+7. On OpenRig FW 1.3.78+ (v1.5.20+), load a preset with Split A/B enabled in the
+   OpenRig app. Stage shows PRE, then A over B, then POST, matching the app; Blocks
+   tags each card. Step between split and serial presets with FS1 / FS2 and check
+   the layout follows without flashing the flattened view. On older firmware the
+   strip stays flattened.
+8. Toggle Knob Lock on Global, confirm the pedal knobs no longer change sound while
+   the footswitch still works, then turn it off.
 
 ## Rollback to stock Builty
 
@@ -143,4 +163,5 @@ Stock application SHA-256:
 
 Builty source files retain their Apache-2.0 notices. `openrig_catalog.c` retains
 the OpenRig MIT notice for catalog labels taken from the public
-`sysex-catalog.json` (OpenRig commit `2f80f2abd657311d6053be460985f0a1cd26b74e`).
+`sysex-catalog.json` (OpenRig commit `969ccf5459e603108dfb79a1f564633ab5819fe7`,
+v1.5.15, unchanged in v1.5.20-rc.1).

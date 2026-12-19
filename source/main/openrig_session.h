@@ -30,6 +30,8 @@ extern "C" {
 #define OPENRIG_SESSION_HELLO_RETRY_MS       1000
 #define OPENRIG_SESSION_KEEPALIVE_MS         1500
 #define OPENRIG_SESSION_EDIT_INTERVAL_MS     10
+#define OPENRIG_SESSION_CHAIN_INTERVAL_MS    100
+#define OPENRIG_SESSION_CHAIN_TIMEOUT_MS     500
 #define OPENRIG_TUNER_PARAMETER_ID           30
 #define OPENRIG_SESSION_EDIT_PARAMETER_COUNT (OPENRIG_LAST_PARAMETER_ID - OPENRIG_FIRST_PARAMETER_ID + 1)
 #define OPENRIG_SESSION_EDIT_COUNT           (OPENRIG_SESSION_EDIT_PARAMETER_COUNT + OPENRIG_BLOCK_COUNT + \
@@ -56,8 +58,11 @@ typedef int (*OpenRigSendFn)(uint8_t command, const uint8_t* payload, size_t len
    - controller edits, coalesced and rate-limited per value
    - SET_PARAM 30 + SUBSCRIBE when the tuner is toggled
    - SUBSCRIBE keep-alive, only while the tuner is open
+   - one CHAIN_GET after each received BLOCKS, when the pedal advertises the
+     CHAIN feature (BLOCKS follows every preset load, CHAIN does not)
  The only received messages that cause a send are pedal-side tuner on/off
- changes, which are followed by one SUBSCRIBE so the tuner stream matches.
+ changes, which are followed by one SUBSCRIBE so the tuner stream matches,
+ and BLOCKS as above. CHAIN replies never cause a send.
 */
 typedef struct
 {
@@ -68,6 +73,10 @@ typedef struct
     uint8_t presets_requested;
     uint8_t blocks_get_pending;
     uint8_t params_get_pending;
+    uint8_t chain_get_pending;
+    uint8_t chain_waiting;
+    uint8_t chain_tx_valid;
+    uint32_t chain_last_tx_ms;
 
     uint8_t select_pending;
     uint8_t select_slot;
@@ -99,6 +108,8 @@ void openrig_session_on_message(OpenRigSession* session, const uint8_t* message,
 void openrig_session_tick(OpenRigSession* session, uint32_t now_ms, OpenRigSendFn send, void* context);
 
 uint8_t openrig_session_ready(const OpenRigSession* session);
+// True while routing for the active preset has been requested but not received yet.
+uint8_t openrig_session_chain_loading(const OpenRigSession* session);
 void openrig_session_step_preset(OpenRigSession* session, int delta);
 void openrig_session_select_preset(OpenRigSession* session, uint8_t slot);
 void openrig_session_request_blocks(OpenRigSession* session);

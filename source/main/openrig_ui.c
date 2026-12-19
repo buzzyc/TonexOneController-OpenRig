@@ -20,6 +20,8 @@ limitations under the License.
 
 #include "openrig_ui.h"
 
+#include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,9 +55,20 @@ LV_FONT_DECLARE(openrig_font_note);
 #define OPENRIG_UI_BLOCK_NAME_WIDTH 96
 #define OPENRIG_UI_CHAIN_CHIP_WIDTH 48
 #define OPENRIG_UI_CHAIN_CHIP_STEP  53
-#define OPENRIG_UI_CHAIN_WIDE_MAX   10
 #define OPENRIG_UI_CHAIN_WIDE_WIDTH 64
 #define OPENRIG_UI_CHAIN_WIDE_STEP  72
+// Parallel layout: PRE/POST chips sit on the centre line, Path A above it and Path B below.
+#define OPENRIG_UI_CHAIN_PANEL_Y    240
+#define OPENRIG_UI_CHAIN_PANEL_H    128
+#define OPENRIG_UI_CHAIN_MID_Y      64
+#define OPENRIG_UI_CHAIN_ROW_A_Y    31
+#define OPENRIG_UI_CHAIN_ROW_B_Y    97
+#define OPENRIG_UI_CHAIN_SPLIT_CHIP 58
+#define OPENRIG_UI_CHAIN_NODE_GAP   30
+#define OPENRIG_UI_LANE_A_COLOR     0x4BD7EB
+#define OPENRIG_UI_LANE_B_COLOR     0xF2B13C
+#define OPENRIG_UI_CHAIN_SPLIT_LINES 6
+#define OPENRIG_UI_NO_LANE          0xFF
 #define OPENRIG_UI_TUNER_CX         400
 #define OPENRIG_UI_TUNER_CY         450
 #define OPENRIG_UI_TUNER_RADIUS     330
@@ -70,7 +83,8 @@ LV_FONT_DECLARE(openrig_font_note);
 #define OPENRIG_UI_VIEW_COUNT       4
 #define OPENRIG_UI_PRESET_NAME_WIDTH 116
 #define OPENRIG_UI_GLOBAL_SLIDER_COUNT 4
-#define OPENRIG_UI_GLOBAL_TOGGLE_COUNT 6
+#define OPENRIG_UI_GLOBAL_TOGGLE_COUNT 7
+#define OPENRIG_UI_GLOBAL_TOGGLE_COLUMNS 4
 #define OPENRIG_PARAM_VOLUME        18
 #define OPENRIG_PARAM_BYPASS        19
 #define OPENRIG_PARAM_VOL_FOLLOWS_KNOB 23
@@ -81,6 +95,7 @@ LV_FONT_DECLARE(openrig_font_note);
 #define OPENRIG_PARAM_KILL_DRY      36
 #define OPENRIG_PARAM_LIMITER       42
 #define OPENRIG_PARAM_LIMITER_CEIL  43
+#define OPENRIG_PARAM_KNOB_LOCK     44
 
 enum OpenRigView
 {
@@ -113,6 +128,9 @@ typedef struct
 typedef struct
 {
     uint8_t parameter;
+    // Value sent to switch on, and the lowest value the pedal treats as on.
+    uint8_t on_value;
+    uint8_t on_threshold;
     const char* name;
     const char* on_text;
     const char* off_text;
@@ -166,6 +184,7 @@ static const OpenRigCategoryStyle category_style[] =
     { 12, OPENRIG_ICON_FREEZE, 0x9EE7FF, "Freeze" },
     { 13, OPENRIG_ICON_BOOST, 0xFF7A45, "Boost" },
     { 14, OPENRIG_ICON_FEEDBACK, 0xFF5C8A, "Fdbk" },
+    { 15, OPENRIG_ICON_EQ, 0xE8D84D, "DynEQ" },
     { 32, OPENRIG_ICON_AMP, 0xFF4D4D, "Amp" },
     { 33, OPENRIG_ICON_CAB, 0xC08457, "Cab" },
 };
@@ -186,13 +205,16 @@ static const OpenRigGlobalSlider global_slider_def[OPENRIG_UI_GLOBAL_SLIDER_COUN
 
 static const OpenRigGlobalToggle global_toggle_def[OPENRIG_UI_GLOBAL_TOGGLE_COUNT] =
 {
-    { OPENRIG_PARAM_BYPASS, "Bypass", "BYPASSED", "ACTIVE" },
+    { OPENRIG_PARAM_BYPASS, 127, 64, "Bypass", "BYPASSED", "ACTIVE" },
     // Off: Volume is saved per preset. On: Volume follows the pedal knob for every preset.
-    { OPENRIG_PARAM_VOL_FOLLOWS_KNOB, "Volume Source", "KNOB", "PRESET" },
-    { OPENRIG_PARAM_TRAILS, "Trails", "ON", "OFF" },
-    { OPENRIG_PARAM_TUNER_MUTE, "Tuner Mute", "ON", "OFF" },
-    { OPENRIG_PARAM_KILL_DRY, "Delay Kill Dry", "ON", "OFF" },
-    { OPENRIG_PARAM_LIMITER, "Limiter", "ON", "OFF" },
+    { OPENRIG_PARAM_VOL_FOLLOWS_KNOB, 127, 64, "Volume Source", "KNOB", "PRESET" },
+    { OPENRIG_PARAM_TRAILS, 127, 64, "Trails", "ON", "OFF" },
+    { OPENRIG_PARAM_TUNER_MUTE, 127, 64, "Tuner Mute", "ON", "OFF" },
+    { OPENRIG_PARAM_KILL_DRY, 127, 64, "Delay Kill Dry", "ON", "OFF" },
+    { OPENRIG_PARAM_LIMITER, 127, 64, "Limiter", "ON", "OFF" },
+    // FW 1.3.74+ locks the four knobs at 43..127 and reports 0 or 64. 1.3.70..1.3.73 also
+    // locked ALT and the footswitch at higher values, so 64 is sent rather than 127.
+    { OPENRIG_PARAM_KNOB_LOCK, 64, 43, "Knob Lock", "LOCKED", "OFF" },
 };
 
 static lv_obj_t* stage_panel;
@@ -217,6 +239,8 @@ static lv_obj_t* chain_caption_label;
 static lv_obj_t* chain_chip[OPENRIG_BLOCK_COUNT];
 static lv_obj_t* chain_icon[OPENRIG_BLOCK_COUNT];
 static lv_obj_t* chain_label[OPENRIG_BLOCK_COUNT];
+static lv_obj_t* chain_split_line[OPENRIG_UI_CHAIN_SPLIT_LINES];
+static lv_obj_t* chain_lane_label[2];
 static lv_obj_t* block_editor_icon;
 static lv_obj_t* block_loading_label;
 static lv_obj_t* block_hint_label;
@@ -253,6 +277,10 @@ static uint8_t editor_block;
 static uint8_t ui_updating;
 static uint8_t blocks_request_sent;
 static uint8_t parameters_request_sent;
+// Block id and lane shown on each Blocks card, so taps resolve to what is on screen.
+static uint8_t blocks_shown_order[OPENRIG_BLOCK_COUNT];
+static uint8_t blocks_shown_lane[OPENRIG_BLOCK_COUNT];
+static uint8_t blocks_shown_valid;
 
 static uint8_t preset_slot_context[OPENRIG_PRESET_COUNT];
 static enum OpenRigView view_context[OPENRIG_UI_VIEW_COUNT];
@@ -438,10 +466,10 @@ static void openrig_ui_block_event(lv_event_t* event)
     lv_event_code_t code = lv_event_get_code(event);
     uint8_t block;
 
-    if (!shown_valid || !shown.blocks_known)
+    if (!shown_valid || !shown.blocks_known || !blocks_shown_valid)
         return;
-    // Cards are laid out in signal-chain order; resolve the card position to its block id.
-    block = shown.chain_order[context->id];
+    // Cards are laid out in processing order; resolve the card position to its block id.
+    block = blocks_shown_order[context->id];
 
     if (code == LV_EVENT_PRESSED)
     {
@@ -525,14 +553,15 @@ static void openrig_ui_knob_event(lv_event_t* event)
 static void openrig_ui_toggle_event(lv_event_t* event)
 {
     uint8_t* index = lv_event_get_user_data(event);
-    uint8_t parameter = global_toggle_def[*index].parameter;
+    const OpenRigGlobalToggle* def = &global_toggle_def[*index];
     OpenRigStatus status;
 
     if (!openrig_usb_get_status(&status) || !status.parameters_known ||
-        !status.parameter_valid[parameter])
+        !status.parameter_valid[def->parameter])
         return;
 
-    openrig_usb_set_parameter(parameter, status.parameters[parameter] >= 64 ? 0 : 127);
+    openrig_usb_set_parameter(def->parameter,
+                              status.parameters[def->parameter] >= def->on_threshold ? 0 : def->on_value);
 }
 
 static void openrig_ui_editor_back_event(lv_event_t* event)
@@ -691,12 +720,26 @@ static void openrig_ui_create_stage(lv_obj_t* screen)
                                            800, LV_TEXT_ALIGN_CENTER);
     lv_label_set_text(chain_caption_label, "ACTIVE SIGNAL CHAIN");
     lv_obj_add_flag(chain_caption_label, LV_OBJ_FLAG_HIDDEN);
-    chain_panel = openrig_ui_box(stage_panel, 0, 244, 800, 92, OPENRIG_UI_COLOR_BG, 0);
-    chain_line = openrig_ui_box(chain_panel, chain_x, 45, (OPENRIG_BLOCK_COUNT - 1) * OPENRIG_UI_CHAIN_CHIP_STEP +
+    chain_panel = openrig_ui_box(stage_panel, 0, OPENRIG_UI_CHAIN_PANEL_Y, 800, OPENRIG_UI_CHAIN_PANEL_H,
+                                 OPENRIG_UI_COLOR_BG, 0);
+    chain_line = openrig_ui_box(chain_panel, chain_x, 49, (OPENRIG_BLOCK_COUNT - 1) * OPENRIG_UI_CHAIN_CHIP_STEP +
                                 OPENRIG_UI_CHAIN_CHIP_WIDTH, 2, OPENRIG_UI_COLOR_LINE, 1);
+    for (uint8_t index = 0; index < OPENRIG_UI_CHAIN_SPLIT_LINES; index++)
+    {
+        chain_split_line[index] = openrig_ui_box(chain_panel, 0, 0, 2, 2, OPENRIG_UI_COLOR_LINE, 1);
+        lv_obj_add_flag(chain_split_line[index], LV_OBJ_FLAG_HIDDEN);
+    }
+    for (uint8_t index = 0; index < 2; index++)
+    {
+        chain_lane_label[index] = openrig_ui_label(chain_panel, &lv_font_montserrat_14,
+                                                   index ? OPENRIG_UI_LANE_B_COLOR : OPENRIG_UI_LANE_A_COLOR,
+                                                   0, 0, 14, LV_TEXT_ALIGN_LEFT);
+        lv_label_set_text(chain_lane_label[index], index ? "B" : "A");
+        lv_obj_add_flag(chain_lane_label[index], LV_OBJ_FLAG_HIDDEN);
+    }
     for (uint8_t index = 0; index < OPENRIG_BLOCK_COUNT; index++)
     {
-        chain_chip[index] = openrig_ui_box(chain_panel, chain_x + (index * OPENRIG_UI_CHAIN_CHIP_STEP), 4,
+        chain_chip[index] = openrig_ui_box(chain_panel, chain_x + (index * OPENRIG_UI_CHAIN_CHIP_STEP), 8,
                                            OPENRIG_UI_CHAIN_CHIP_WIDTH, 84, OPENRIG_UI_COLOR_OFF, 10);
         chain_icon[index] = openrig_ui_icon(chain_chip[index], openrig_icon_small[OPENRIG_ICON_UNKNOWN],
                                             (OPENRIG_UI_CHAIN_CHIP_WIDTH - 32) / 2, 10);
@@ -812,22 +855,24 @@ static void openrig_ui_create_global(lv_obj_t* screen)
                             &global_slider_context[index]);
     }
 
+    // Two rows of four, aligned with the knob cards above.
     for (uint8_t index = 0; index < OPENRIG_UI_GLOBAL_TOGGLE_COUNT; index++)
     {
         lv_obj_t* name;
+        uint8_t column = index % OPENRIG_UI_GLOBAL_TOGGLE_COLUMNS;
+        uint8_t row = index / OPENRIG_UI_GLOBAL_TOGGLE_COLUMNS;
 
-        global_toggle[index] = openrig_ui_box(global_panel, 20 + (index * 128), 216, 120, 162,
+        global_toggle[index] = openrig_ui_box(global_panel, 20 + (column * 192), 214 + (row * 88), 176, 80,
                                               OPENRIG_UI_COLOR_OFF, 10);
         lv_obj_add_flag(global_toggle[index], LV_OBJ_FLAG_CLICKABLE);
         global_toggle_context[index] = index;
         lv_obj_add_event_cb(global_toggle[index], openrig_ui_toggle_event, LV_EVENT_CLICKED,
                             &global_toggle_context[index]);
         name = openrig_ui_label(global_toggle[index], &lv_font_montserrat_20, OPENRIG_UI_COLOR_MUTED,
-                                4, 20, 112, LV_TEXT_ALIGN_CENTER);
-        lv_label_set_long_mode(name, LV_LABEL_LONG_WRAP);
+                                8, 10, 160, LV_TEXT_ALIGN_CENTER);
         lv_label_set_text(name, global_toggle_def[index].name);
-        global_toggle_state[index] = openrig_ui_label(global_toggle[index], &lv_font_montserrat_20,
-                                                      OPENRIG_UI_COLOR_TEXT, 2, 110, 116, LV_TEXT_ALIGN_CENTER);
+        global_toggle_state[index] = openrig_ui_label(global_toggle[index], &lv_font_montserrat_24,
+                                                      OPENRIG_UI_COLOR_TEXT, 4, 40, 168, LV_TEXT_ALIGN_CENTER);
         lv_label_set_text(global_toggle_state[index], "--");
     }
 }
@@ -932,21 +977,172 @@ static void openrig_ui_status_text(const OpenRigStatus* status, char* text, size
         snprintf(text, size, "Connecting...");
 }
 
+static uint8_t openrig_ui_split_shown(const OpenRigStatus* status)
+{
+    return status->chain_known && (status->chain.slot == status->active_slot) && status->chain.split_enabled;
+}
+
+// Processing order. Serial presets run chain_order; parallel presets run the PRE lane, then
+// Path A and Path B side by side, then POST, each lane keeping its chain order.
+static void openrig_ui_display_order(const OpenRigStatus* status, uint8_t order[OPENRIG_BLOCK_COUNT],
+                                     uint8_t lane[OPENRIG_BLOCK_COUNT])
+{
+    uint8_t count = 0;
+
+    if (!openrig_ui_split_shown(status))
+    {
+        memcpy(order, status->chain_order, OPENRIG_BLOCK_COUNT);
+        memset(lane, OPENRIG_UI_NO_LANE, OPENRIG_BLOCK_COUNT);
+        return;
+    }
+    for (uint8_t lane_id = 0; lane_id < OPENRIG_LANE_COUNT; lane_id++)
+    {
+        for (uint8_t index = 0; index < OPENRIG_BLOCK_COUNT; index++)
+        {
+            uint8_t id = status->chain.order[index];
+            if (status->chain.lane[id] == lane_id)
+            {
+                order[count] = id;
+                lane[count++] = lane_id;
+            }
+        }
+    }
+}
+
+static void openrig_ui_split_summary(const OpenRigChain* chain, char* text, size_t size)
+{
+    int written;
+
+    if (chain->split_type)
+    {
+        // OpenRig maps 0..127 to 80 * 50^(value / 127) Hz, i.e. 80 Hz .. 4 kHz.
+        unsigned hz = (unsigned)((80.0f * powf(50.0f, (float)chain->crossover / 127.0f)) + 0.5f);
+        if (hz >= 1000U)
+            written = snprintf(text, size, "Crossover %u.%u kHz", hz / 1000U, (hz % 1000U) / 100U);
+        else
+            written = snprintf(text, size, "Crossover %u Hz", hz);
+    }
+    else
+    {
+        written = snprintf(text, size, "Y-split");
+    }
+    if ((chain->split_flags & 1U) && (written > 0) && ((size_t)written < size))
+        snprintf(text + written, size - (size_t)written, "  |  B phase inverted");
+}
+
+static void openrig_ui_set_box(lv_obj_t* box, lv_coord_t x, lv_coord_t y, lv_coord_t width, lv_coord_t height)
+{
+    lv_obj_set_pos(box, x, y);
+    lv_obj_set_size(box, width, height);
+    if (lv_obj_has_flag(box, LV_OBJ_FLAG_HIDDEN))
+        lv_obj_clear_flag(box, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void openrig_ui_place_chip(uint8_t index, lv_coord_t x, lv_coord_t y, lv_coord_t width,
+                                  lv_coord_t height)
+{
+    uint8_t tall = height >= 84;
+
+    openrig_ui_set_box(chain_chip[index], x, y, width, height);
+    lv_obj_set_pos(chain_icon[index], (width - 32) / 2, tall ? 10 : 4);
+    lv_obj_set_pos(chain_label[index], 0, tall ? 54 : 38);
+    lv_obj_set_width(chain_label[index], width);
+}
+
+static void openrig_ui_layout_split(const uint8_t* lane, uint8_t count, const uint8_t lane_count[OPENRIG_LANE_COUNT],
+                                    lv_coord_t width, lv_coord_t step)
+{
+    const lv_coord_t height = OPENRIG_UI_CHAIN_SPLIT_CHIP;
+    const lv_coord_t rise = OPENRIG_UI_CHAIN_ROW_B_Y - OPENRIG_UI_CHAIN_ROW_A_Y + 2;
+    uint8_t parallel = (lane_count[OPENRIG_LANE_A] > lane_count[OPENRIG_LANE_B]) ?
+                       lane_count[OPENRIG_LANE_A] : lane_count[OPENRIG_LANE_B];
+    lv_coord_t pre_width = lane_count[OPENRIG_LANE_PRE] ?
+                           ((lane_count[OPENRIG_LANE_PRE] - 1) * step) + width : 0;
+    lv_coord_t parallel_width = parallel ? ((parallel - 1) * step) + width : width;
+    lv_coord_t post_width = lane_count[OPENRIG_LANE_POST] ?
+                            ((lane_count[OPENRIG_LANE_POST] - 1) * step) + width : 0;
+    lv_coord_t total = pre_width + parallel_width + post_width + (2 * OPENRIG_UI_CHAIN_NODE_GAP);
+    lv_coord_t left = (800 - total) / 2;
+    lv_coord_t parallel_x = left + pre_width + OPENRIG_UI_CHAIN_NODE_GAP;
+    lv_coord_t post_x = parallel_x + parallel_width + OPENRIG_UI_CHAIN_NODE_GAP;
+    lv_coord_t split_x = parallel_x - (OPENRIG_UI_CHAIN_NODE_GAP / 2);
+    lv_coord_t merge_x = post_x - (OPENRIG_UI_CHAIN_NODE_GAP / 2);
+    uint8_t position[OPENRIG_LANE_COUNT] = { 0 };
+
+    lv_obj_add_flag(chain_line, LV_OBJ_FLAG_HIDDEN);
+    openrig_ui_set_box(chain_split_line[0], left, OPENRIG_UI_CHAIN_MID_Y - 1, split_x - left, 2);
+    openrig_ui_set_box(chain_split_line[1], merge_x, OPENRIG_UI_CHAIN_MID_Y - 1, left + total - merge_x, 2);
+    openrig_ui_set_box(chain_split_line[2], split_x, OPENRIG_UI_CHAIN_ROW_A_Y - 1, merge_x - split_x, 2);
+    openrig_ui_set_box(chain_split_line[3], split_x, OPENRIG_UI_CHAIN_ROW_B_Y - 1, merge_x - split_x, 2);
+    openrig_ui_set_box(chain_split_line[4], split_x - 1, OPENRIG_UI_CHAIN_ROW_A_Y - 1, 2, rise);
+    openrig_ui_set_box(chain_split_line[5], merge_x - 1, OPENRIG_UI_CHAIN_ROW_A_Y - 1, 2, rise);
+    lv_obj_set_pos(chain_lane_label[0], split_x + 3, OPENRIG_UI_CHAIN_ROW_A_Y - 18);
+    lv_obj_set_pos(chain_lane_label[1], split_x + 3, OPENRIG_UI_CHAIN_ROW_B_Y + 3);
+    lv_obj_clear_flag(chain_lane_label[0], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(chain_lane_label[1], LV_OBJ_FLAG_HIDDEN);
+
+    for (uint8_t index = 0; index < count; index++)
+    {
+        uint8_t lane_id = (lane[index] < OPENRIG_LANE_COUNT) ? lane[index] : OPENRIG_LANE_POST;
+        lv_coord_t offset = position[lane_id]++ * step;
+
+        switch (lane_id)
+        {
+            case OPENRIG_LANE_PRE:
+                openrig_ui_place_chip(index, left + offset, OPENRIG_UI_CHAIN_MID_Y - (height / 2), width, height);
+                break;
+            case OPENRIG_LANE_A:
+                openrig_ui_place_chip(index, parallel_x + offset, OPENRIG_UI_CHAIN_ROW_A_Y - (height / 2),
+                                      width, height);
+                break;
+            case OPENRIG_LANE_B:
+                openrig_ui_place_chip(index, parallel_x + offset, OPENRIG_UI_CHAIN_ROW_B_Y - (height / 2),
+                                      width, height);
+                break;
+            default:
+                openrig_ui_place_chip(index, post_x + offset, OPENRIG_UI_CHAIN_MID_Y - (height / 2), width, height);
+                break;
+        }
+    }
+}
+
+static void openrig_ui_layout_linear(uint8_t count, lv_coord_t width, lv_coord_t step)
+{
+    lv_coord_t x = (800 - ((count - 1) * step) - width) / 2;
+
+    for (uint8_t index = 0; index < OPENRIG_UI_CHAIN_SPLIT_LINES; index++)
+        lv_obj_add_flag(chain_split_line[index], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(chain_lane_label[0], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(chain_lane_label[1], LV_OBJ_FLAG_HIDDEN);
+    openrig_ui_set_box(chain_line, x, 49, ((count - 1) * step) + width, 2);
+    for (uint8_t index = 0; index < count; index++)
+        openrig_ui_place_chip(index, x + (index * step), 8, width, 84);
+}
+
 static void openrig_ui_refresh_chain(const OpenRigStatus* status, uint8_t ready)
 {
     static uint8_t chain_shown_count = 0xFF;
+    static uint8_t chain_shown_split;
     static uint8_t chain_shown_id[OPENRIG_BLOCK_COUNT];
     static uint8_t chain_shown_category[OPENRIG_BLOCK_COUNT];
+    static uint8_t chain_shown_lane[OPENRIG_BLOCK_COUNT];
+    uint8_t order[OPENRIG_BLOCK_COUNT];
+    uint8_t lane[OPENRIG_BLOCK_COUNT];
     uint8_t active_id[OPENRIG_BLOCK_COUNT];
+    uint8_t active_lane[OPENRIG_BLOCK_COUNT];
+    uint8_t lane_count[OPENRIG_LANE_COUNT] = { 0 };
     uint8_t count = 0;
+    uint8_t columns;
+    uint8_t split;
     uint8_t changed;
+    char caption[96];
     lv_coord_t width;
     lv_coord_t step;
-    lv_coord_t x;
 
-    if (!(ready && status->blocks_known))
+    if (!(ready && status->blocks_known && !status->chain_loading))
     {
         chain_shown_count = 0xFF;
+        openrig_ui_set_text_if_changed(chain_caption_label, "ACTIVE SIGNAL CHAIN");
         if (!lv_obj_has_flag(chain_panel, LV_OBJ_FLAG_HIDDEN))
             lv_obj_add_flag(chain_panel, LV_OBJ_FLAG_HIDDEN);
         if (ready)
@@ -958,22 +1154,46 @@ static void openrig_ui_refresh_chain(const OpenRigStatus* status, uint8_t ready)
     }
     lv_obj_clear_flag(chain_caption_label, LV_OBJ_FLAG_HIDDEN);
 
-    // Stage shows only enabled blocks, in signal-chain order.
+    // Stage shows only enabled blocks, in processing order.
+    split = openrig_ui_split_shown(status);
+    openrig_ui_display_order(status, order, lane);
     for (uint8_t index = 0; index < OPENRIG_BLOCK_COUNT; index++)
     {
-        uint8_t id = status->chain_order[index];
+        uint8_t id = order[index];
         if (status->block[id].flags & 1U)
-            active_id[count++] = id;
+        {
+            active_id[count] = id;
+            active_lane[count] = lane[index];
+            if (split)
+                lane_count[lane[index]]++;
+            count++;
+        }
     }
 
-    changed = (count != chain_shown_count);
+    if (split)
+    {
+        char summary[64];
+        openrig_ui_split_summary(&status->chain, summary, sizeof(summary));
+        snprintf(caption, sizeof(caption), "PARALLEL SIGNAL CHAIN  |  %s", summary);
+        for (char* character = caption; *character != 0; character++)
+            *character = (char)toupper((unsigned char)*character);
+    }
+    else
+    {
+        snprintf(caption, sizeof(caption), "ACTIVE SIGNAL CHAIN");
+    }
+    openrig_ui_set_text_if_changed(chain_caption_label, caption);
+
+    changed = (count != chain_shown_count) || (split != chain_shown_split);
     for (uint8_t index = 0; !changed && (index < count); index++)
         changed = (active_id[index] != chain_shown_id[index]) ||
+                  (active_lane[index] != chain_shown_lane[index]) ||
                   (status->block[active_id[index]].category != chain_shown_category[index]);
     if (!changed)
         return;
 
     chain_shown_count = count;
+    chain_shown_split = split;
     if (count == 0)
     {
         if (!lv_obj_has_flag(chain_panel, LV_OBJ_FLAG_HIDDEN))
@@ -985,12 +1205,26 @@ static void openrig_ui_refresh_chain(const OpenRigStatus* status, uint8_t ready)
         lv_obj_clear_flag(chain_panel, LV_OBJ_FLAG_HIDDEN);
     openrig_ui_set_text_if_changed(chain_message_label, "");
 
-    // Fixed chip sizes keep the strip stable; fewer blocks get wider chips so labels fit.
-    width = (count <= OPENRIG_UI_CHAIN_WIDE_MAX) ? OPENRIG_UI_CHAIN_WIDE_WIDTH : OPENRIG_UI_CHAIN_CHIP_WIDTH;
-    step = (count <= OPENRIG_UI_CHAIN_WIDE_MAX) ? OPENRIG_UI_CHAIN_WIDE_STEP : OPENRIG_UI_CHAIN_CHIP_STEP;
-    x = (800 - ((count - 1) * step) - width) / 2;
-    lv_obj_set_pos(chain_line, x, 45);
-    lv_obj_set_width(chain_line, ((count - 1) * step) + width);
+    // Fixed chip sizes per column count keep the strip stable; chips widen (up to the wide size)
+    // to use the strip so their labels fit.
+    columns = count;
+    if (split)
+    {
+        uint8_t parallel = (lane_count[OPENRIG_LANE_A] > lane_count[OPENRIG_LANE_B]) ?
+                           lane_count[OPENRIG_LANE_A] : lane_count[OPENRIG_LANE_B];
+        columns = lane_count[OPENRIG_LANE_PRE] + (parallel ? parallel : 1) + lane_count[OPENRIG_LANE_POST];
+    }
+    step = (lv_coord_t)((800 - 16 - (split ? (2 * OPENRIG_UI_CHAIN_NODE_GAP) : 0)) / columns);
+    if (step > OPENRIG_UI_CHAIN_WIDE_STEP)
+        step = OPENRIG_UI_CHAIN_WIDE_STEP;
+    if (step < OPENRIG_UI_CHAIN_CHIP_STEP)
+        step = OPENRIG_UI_CHAIN_CHIP_STEP;
+    width = (step >= OPENRIG_UI_CHAIN_WIDE_STEP) ? OPENRIG_UI_CHAIN_WIDE_WIDTH :
+            step - (OPENRIG_UI_CHAIN_CHIP_STEP - OPENRIG_UI_CHAIN_CHIP_WIDTH);
+    if (split)
+        openrig_ui_layout_split(active_lane, count, lane_count, width, step);
+    else
+        openrig_ui_layout_linear(count, width, step);
 
     for (uint8_t index = 0; index < OPENRIG_BLOCK_COUNT; index++)
     {
@@ -1002,13 +1236,9 @@ static void openrig_ui_refresh_chain(const OpenRigStatus* status, uint8_t ready)
             continue;
         }
         chain_shown_id[index] = active_id[index];
+        chain_shown_lane[index] = active_lane[index];
         chain_shown_category[index] = status->block[active_id[index]].category;
         style = openrig_ui_category(chain_shown_category[index]);
-        lv_obj_clear_flag(chain_chip[index], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(chain_chip[index], x + (index * step), 4);
-        lv_obj_set_width(chain_chip[index], width);
-        lv_obj_set_x(chain_icon[index], (width - 32) / 2);
-        lv_obj_set_width(chain_label[index], width);
         lv_img_set_src(chain_icon[index], openrig_icon_small[style->icon]);
         openrig_ui_style_block(chain_chip[index], chain_icon[index], style, 1);
         lv_label_set_text(chain_label[index], style->short_name);
@@ -1092,7 +1322,12 @@ static void openrig_ui_refresh_presets(const OpenRigStatus* status)
 
 static void openrig_ui_refresh_blocks(const OpenRigStatus* status)
 {
-    if (!status->blocks_known)
+    static const char* const lane_name[OPENRIG_LANE_COUNT] = { "PRE", "A", "B", "POST" };
+    uint8_t order[OPENRIG_BLOCK_COUNT];
+    uint8_t lane[OPENRIG_BLOCK_COUNT];
+    char hint[128];
+
+    if (!status->blocks_known || status->chain_loading)
     {
         const char* message = status->connected ? "Loading blocks..." :
                               "Connect ToneX One to load blocks";
@@ -1102,6 +1337,7 @@ static void openrig_ui_refresh_blocks(const OpenRigStatus* status)
         lv_obj_add_flag(block_hint_label, LV_OBJ_FLAG_HIDDEN);
         for (uint8_t index = 0; index < OPENRIG_BLOCK_COUNT; index++)
             lv_obj_add_flag(block_card[index], LV_OBJ_FLAG_HIDDEN);
+        blocks_shown_valid = 0;
         return;
     }
 
@@ -1110,13 +1346,27 @@ static void openrig_ui_refresh_blocks(const OpenRigStatus* status)
     if (lv_obj_has_flag(block_hint_label, LV_OBJ_FLAG_HIDDEN))
         lv_obj_clear_flag(block_hint_label, LV_OBJ_FLAG_HIDDEN);
 
+    if (openrig_ui_split_shown(status))
+    {
+        char summary[64];
+        openrig_ui_split_summary(&status->chain, summary, sizeof(summary));
+        snprintf(hint, sizeof(hint), "Parallel: %s  |  Tap toggle  |  Hold settings", summary);
+    }
+    else
+    {
+        snprintf(hint, sizeof(hint), "Tap a block to toggle  |  Hold a block for settings");
+    }
+    openrig_ui_set_text_if_changed(block_hint_label, hint);
+
+    openrig_ui_display_order(status, order, lane);
     for (uint8_t index = 0; index < OPENRIG_BLOCK_COUNT; index++)
     {
-        uint8_t id = status->chain_order[index];
+        uint8_t id = order[index];
         const OpenRigBlock* block = &status->block[id];
-        uint8_t was_known = shown_valid && shown.blocks_known;
-        const OpenRigBlock* old = &shown.block[shown.chain_order[index]];
-        uint8_t changed = !was_known || (id != shown.chain_order[index]) ||
+        uint8_t was_known = shown_valid && shown.blocks_known && blocks_shown_valid;
+        const OpenRigBlock* old = &shown.block[blocks_shown_order[index]];
+        uint8_t changed = !was_known || (id != blocks_shown_order[index]) ||
+                          (lane[index] != blocks_shown_lane[index]) ||
                           (block->category != old->category) || (block->model != old->model);
         uint8_t active = (block->flags & 1U) != 0;
         uint8_t was_active = !changed && ((old->flags & 1U) != 0);
@@ -1129,6 +1379,7 @@ static void openrig_ui_refresh_blocks(const OpenRigStatus* status)
         {
             const OpenRigCatalogModel* model = openrig_catalog_find_model(block->category, block->model);
             char text[32];
+            uint32_t lane_color = OPENRIG_UI_COLOR_MUTED;
 
             if (model != NULL)
                 snprintf(text, sizeof(text), "%s", model->name);
@@ -1137,7 +1388,21 @@ static void openrig_ui_refresh_blocks(const OpenRigStatus* status)
             lv_img_set_src(block_icon[index], openrig_icon_large[style->icon]);
             openrig_ui_set_wrapped_text(block_model_label[index], &lv_font_montserrat_20,
                                         OPENRIG_UI_BLOCK_NAME_WIDTH, text);
-            lv_label_set_text(block_category_label[index], openrig_catalog_category_name(block->category));
+            if (lane[index] < OPENRIG_LANE_COUNT)
+            {
+                // Parallel presets: the lane replaces the long category name.
+                snprintf(text, sizeof(text), "%s %s", lane_name[lane[index]], style->short_name);
+                if (lane[index] == OPENRIG_LANE_A)
+                    lane_color = OPENRIG_UI_LANE_A_COLOR;
+                else if (lane[index] == OPENRIG_LANE_B)
+                    lane_color = OPENRIG_UI_LANE_B_COLOR;
+                lv_label_set_text(block_category_label[index], text);
+            }
+            else
+            {
+                lv_label_set_text(block_category_label[index], openrig_catalog_category_name(block->category));
+            }
+            lv_obj_set_style_text_color(block_category_label[index], lv_color_hex(lane_color), LV_PART_MAIN);
         }
         if (changed || (active != was_active))
         {
@@ -1147,6 +1412,9 @@ static void openrig_ui_refresh_blocks(const OpenRigStatus* status)
                                         LV_PART_MAIN);
         }
     }
+    memcpy(blocks_shown_order, order, sizeof(blocks_shown_order));
+    memcpy(blocks_shown_lane, lane, sizeof(blocks_shown_lane));
+    blocks_shown_valid = 1;
 }
 
 static void openrig_ui_refresh_global(const OpenRigStatus* status)
@@ -1185,10 +1453,10 @@ static void openrig_ui_refresh_global(const OpenRigStatus* status)
     {
         const OpenRigGlobalToggle* def = &global_toggle_def[index];
         uint8_t known = status->parameters_known && status->parameter_valid[def->parameter];
-        uint8_t on = known && (status->parameters[def->parameter] >= 64);
+        uint8_t on = known && (status->parameters[def->parameter] >= def->on_threshold);
         uint8_t was_known = shown_valid && shown.parameters_known &&
                             shown.parameter_valid[def->parameter];
-        uint8_t was_on = was_known && (shown.parameters[def->parameter] >= 64);
+        uint8_t was_on = was_known && (shown.parameters[def->parameter] >= def->on_threshold);
 
         if (known)
         {

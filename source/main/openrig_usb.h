@@ -44,6 +44,10 @@ typedef struct
     OpenRigPreset preset[OPENRIG_PRESET_COUNT];
     OpenRigBlock block[OPENRIG_BLOCK_COUNT];
     uint8_t chain_order[OPENRIG_BLOCK_COUNT];
+    uint8_t chain_supported;
+    uint8_t chain_known;
+    uint8_t chain_loading;
+    OpenRigChain chain;
     uint8_t parameters[OPENRIG_PARAMETER_COUNT];
     uint8_t parameter_valid[OPENRIG_PARAMETER_COUNT];
     uint8_t tuner_on;

@@ -288,6 +288,10 @@ uint8_t openrig_usb_get_status(OpenRigStatus* status)
     memcpy(status->preset, protocol->preset, sizeof(status->preset));
     memcpy(status->block, protocol->block, sizeof(status->block));
     memcpy(status->chain_order, protocol->chain_order, sizeof(status->chain_order));
+    status->chain_supported = (protocol->features & OPENRIG_FEATURE_CHAIN) != 0;
+    status->chain_known = protocol->chain_known;
+    status->chain_loading = openrig_session_chain_loading(&session);
+    status->chain = protocol->chain;
     memcpy(status->parameters, protocol->parameters, sizeof(status->parameters));
     memcpy(status->parameter_valid, protocol->parameter_valid, sizeof(status->parameter_valid));
     if (protocol->active_slot < OPENRIG_PRESET_COUNT)

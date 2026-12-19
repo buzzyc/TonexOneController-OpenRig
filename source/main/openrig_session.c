@@ -137,6 +137,14 @@ uint8_t openrig_session_ready(const OpenRigSession* session)
     return session->protocol.hello_received && session->protocol.compatible;
 }
 
+uint8_t openrig_session_chain_loading(const OpenRigSession* session)
+{
+    const OpenRigProtocolState* protocol = &session->protocol;
+
+    return session->chain_waiting &&
+           !(protocol->chain_known && (protocol->chain.slot == protocol->active_slot));
+}
+
 void openrig_session_on_message(OpenRigSession* session, const uint8_t* message, size_t length)
 {
     uint8_t tuner_was_valid = session->protocol.parameter_valid[OPENRIG_TUNER_PARAMETER_ID];
@@ -187,6 +195,20 @@ void openrig_session_on_message(OpenRigSession* session, const uint8_t* message,
                 session->tuner_on = 0;
                 session->subscribe_pending = 1;
             }
+            break;
+
+        case OPENRIG_CMD_BLOCKS:
+            // The pedal pushes BLOCKS after every preset load but never pushes CHAIN.
+            if (session->protocol.features & OPENRIG_FEATURE_CHAIN)
+            {
+                session->chain_get_pending = 1;
+                session->chain_waiting = 1;
+            }
+            break;
+
+        case OPENRIG_CMD_CHAIN:
+            if (session->protocol.chain.slot == session->protocol.active_slot)
+                session->chain_waiting = 0;
             break;
 
         default:
@@ -250,6 +272,24 @@ void openrig_session_tick(OpenRigSession* session, uint32_t now_ms, OpenRigSendF
     {
         if (openrig_session_send(session, now_ms, send, context, OPENRIG_CMD_PARAMS_GET, NULL, 0) == 0)
             session->params_get_pending = 0;
+    }
+
+    if (session->chain_get_pending)
+    {
+        if ((!session->chain_tx_valid ||
+             ((now_ms - session->chain_last_tx_ms) >= OPENRIG_SESSION_CHAIN_INTERVAL_MS)) &&
+            (openrig_session_send(session, now_ms, send, context, OPENRIG_CMD_CHAIN_GET, NULL, 0) == 0))
+        {
+            session->chain_get_pending = 0;
+            session->chain_tx_valid = 1;
+            session->chain_last_tx_ms = now_ms;
+        }
+    }
+    else if (session->chain_waiting &&
+             ((now_ms - session->chain_last_tx_ms) >= OPENRIG_SESSION_CHAIN_TIMEOUT_MS))
+    {
+        // No usable reply; the UI falls back to the linear chain from BLOCKS.
+        session->chain_waiting = 0;
     }
 
     if (session->tuner_change_pending)

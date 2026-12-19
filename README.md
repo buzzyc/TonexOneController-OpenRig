@@ -23,13 +23,16 @@ controller-role client.
 
 - **Stage view for live use:** large preset number and name, with long names
   wrapped to two lines. An *active signal chain* strip shows only the enabled
-  blocks, in order, with category icons.
-- **Full block control:** all 14 OpenRig blocks in signal-chain order. Tap to toggle
+  blocks, in order, with category icons. On parallel (A/B split) presets it shows
+  the PRE blocks, then Path A above Path B, then the POST blocks, with the split
+  type in the caption.
+- **Full block control:** all 14 OpenRig blocks in processing order. Tap to toggle
   a block; long-press to open its four parameters as rotary knobs using OpenRig's own
-  labels.
+  labels. On parallel presets each card is tagged PRE, A, B or POST.
 - **16-slot preset grid:** tap any filled slot to load it.
 - **Global settings:** Volume, Input Trim, Phones Boost and Limiter Ceiling knobs, and
-  Bypass, Volume Source, Trails, Tuner Mute, Delay Kill Dry and Limiter toggles.
+  Bypass, Volume Source, Trails, Tuner Mute, Delay Kill Dry, Limiter and Knob Lock
+  toggles.
 - **Graphical tuner:** hold FS2 for 3 seconds to open it. A -50 to +50 cent arc lights
   up from centre to the current pitch, with a large note letter, octave, and arrows
   pointing the way to tune. It turns green within ±3 cents, amber within ±15 cents and
@@ -166,18 +169,24 @@ python3 openrig_icons.py
 Only documented controller-role messages are used:
 
 - **Sent:** `HELLO`, `SUBSCRIBE`, `PRESETS_GET`, `BLOCKS_GET`, `PARAMS_GET`,
-  `SELECT_PRESET`, `SET_PARAM`, `BLOCK_SET_ENABLE` and `BLOCK_SET_PARAM`.
-- **Parsed:** `HELLO_REPLY`, `PRESETS`, `PARAMS`, `BLOCKS`, `BLOCK`, `PRESET`,
-  `PARAM`, `TUNER` and `ERROR`.
+  `CHAIN_GET`, `SELECT_PRESET`, `SET_PARAM`, `BLOCK_SET_ENABLE` and
+  `BLOCK_SET_PARAM`.
+- **Parsed:** `HELLO_REPLY`, `PRESETS`, `PARAMS`, `BLOCKS`, `BLOCK`, `CHAIN`,
+  `PRESET`, `PARAM`, `TUNER` and `ERROR`.
 
 Knob updates are coalesced and rate-limited per control, and the final value is
-always sent. See [OpenRigPOC.md](OpenRigPOC.md) for the full traffic table and a
-validation checklist.
+always sent. The pedal pushes `BLOCKS` after every preset load but never pushes
+`CHAIN`, so the controller sends one `CHAIN_GET` per received `BLOCKS` (at most one
+every 100 ms) when the pedal advertises the CHAIN feature. See
+[OpenRigPOC.md](OpenRigPOC.md) for the full traffic table and a validation checklist.
 
 ## Known limitations
 
-- **Linear chain only:** the public protocol reports chain order but not A/B
-  routing, so split presets are shown in order rather than as parallel paths.
+- **Parallel routing needs OpenRig v1.5.20 (FW 1.3.78) or later.** Older firmware
+  doesn't support `CHAIN_GET`, so split presets are shown in order rather than as
+  parallel paths. Routing is shown read-only; split levels, pans and blend aren't
+  displayed. Routing changed in the OpenRig app while the controller is connected
+  appears after the next preset load or when Blocks is opened.
 - **Editor-only operations:** model or type changes (for example Hall → Plate) and
   block reordering are editor-only in OpenRig. They aren't supported here.
 - **Tap tempo:** not included, because the public protocol doesn't document a tap
@@ -192,7 +201,6 @@ validation checklist.
 
 - MIDI CC/PC mapping to OpenRig actions
 - Optional diagnostics page (USB, HELLO, counters, heap)
-- Parallel-path chain rendering if OpenRig exposes routing publicly
 
 ## Credits and license
 
