@@ -1,4 +1,4 @@
-# OpenRig Controller for Polar Max / Pirate43B
+# OpenRig Controller for Waveshare 4.3B
 
 **A touchscreen and footswitch controller for the
 [OpenRig](https://github.com/askitcommv-bit/openrig-tonex-one) firmware on the IK
