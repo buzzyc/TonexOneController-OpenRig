@@ -25,6 +25,7 @@ limitations under the License.
 
 #define OPENRIG_USB_TX_BUFFER_SIZE           64
 #define OPENRIG_USB_ENCODED_BUFFER_SIZE      128
+#define OPENRIG_USB_CC_QUEUE_LENGTH          8
 
 static const char *TAG = "openrig_usb";
 
@@ -35,6 +36,13 @@ static OpenRigSession session;
 static OpenRigSysexReassembler reassembler;
 static uint8_t connected;
 static uint32_t transport_error_count;
+// Control changes for the pedal's own MIDI map, sent from the USB task in order.
+static uint8_t cc_queue[OPENRIG_USB_CC_QUEUE_LENGTH][2];
+static uint8_t cc_queue_head;
+static uint8_t cc_queue_count;
+static OpenRigTapTempo tap_tempo;
+static uint32_t tap_count;
+static uint32_t tap_time_ms;
 
 static uint32_t openrig_now_ms(void)
 {
@@ -68,6 +76,34 @@ static int openrig_usb_send(uint8_t command, const uint8_t* payload, size_t leng
         return -1;
     }
     return 0;
+}
+
+static void openrig_usb_flush_cc(void)
+{
+    uint8_t packet[4];
+    esp_err_t result;
+
+    while (cc_queue_count > 0)
+    {
+        // USB-MIDI event: cable 0, CIN 0x0B (control change), channel 1.
+        packet[0] = 0x0B;
+        packet[1] = 0xB0;
+        packet[2] = cc_queue[cc_queue_head][0];
+        packet[3] = cc_queue[cc_queue_head][1];
+        cc_queue_head = (uint8_t)((cc_queue_head + 1) % OPENRIG_USB_CC_QUEUE_LENGTH);
+        cc_queue_count--;
+
+        result = midi_host_data_tx_blocking(midi_device, packet, sizeof(packet), 50);
+        if (result != ESP_OK)
+        {
+            transport_error_count++;
+            ESP_LOGE(TAG, "MIDI CC transmit failed: %s", esp_err_to_name(result));
+        }
+        else
+        {
+            session.sent_count++;
+        }
+    }
 }
 
 static void openrig_message_callback(const uint8_t* message, size_t length, void* context)
@@ -124,6 +160,8 @@ void openrig_usb_init(class_driver_t* driver_obj, uint16_t vendor_id, uint16_t p
     openrig_session_init(&session);
     openrig_reassembler_init(&reassembler);
     transport_error_count = 0;
+    cc_queue_head = 0;
+    cc_queue_count = 0;
     xSemaphoreGive(state_mutex);
     input_queue = comms_queue;
 
@@ -162,6 +200,8 @@ void openrig_usb_handle(class_driver_t* driver_obj)
 
     if (!connected || (state_mutex == NULL) || (xSemaphoreTake(state_mutex, pdMS_TO_TICKS(25)) != pdTRUE))
         return;
+    if (midi_device != NULL)
+        openrig_usb_flush_cc();
     openrig_session_tick(&session, openrig_now_ms(), openrig_usb_send, NULL);
     xSemaphoreGive(state_mutex);
 }
@@ -208,6 +248,59 @@ void openrig_usb_set_parameter(uint8_t parameter, uint8_t value)
         return;
     if (connected)
         openrig_session_set_parameter(&session, parameter, value);
+    xSemaphoreGive(state_mutex);
+}
+
+void openrig_usb_toggle_parameter(uint8_t parameter, uint8_t on_value, uint8_t on_threshold)
+{
+    if ((parameter >= OPENRIG_PARAMETER_COUNT) || (state_mutex == NULL) ||
+        (xSemaphoreTake(state_mutex, pdMS_TO_TICKS(100)) != pdTRUE))
+        return;
+    if (connected && session.protocol.parameter_valid[parameter])
+    {
+        openrig_session_set_parameter(&session, parameter,
+                                      (session.protocol.parameters[parameter] >= on_threshold) ? 0 : on_value);
+    }
+    xSemaphoreGive(state_mutex);
+}
+
+void openrig_usb_send_cc(uint8_t controller, uint8_t value)
+{
+    uint8_t tail;
+
+    if ((controller > 127) || (value > 127) || (state_mutex == NULL) ||
+        (xSemaphoreTake(state_mutex, pdMS_TO_TICKS(100)) != pdTRUE))
+        return;
+    if (connected && openrig_session_ready(&session) && (cc_queue_count < OPENRIG_USB_CC_QUEUE_LENGTH))
+    {
+        tail = (uint8_t)((cc_queue_head + cc_queue_count) % OPENRIG_USB_CC_QUEUE_LENGTH);
+        cc_queue[tail][0] = controller;
+        cc_queue[tail][1] = value;
+        cc_queue_count++;
+    }
+    xSemaphoreGive(state_mutex);
+}
+
+void openrig_usb_tap_tempo(uint8_t controller)
+{
+    uint32_t now = openrig_now_ms();
+
+    if ((controller > 127) || (state_mutex == NULL) || (xSemaphoreTake(state_mutex, pdMS_TO_TICKS(100)) != pdTRUE))
+        return;
+    if (connected && openrig_session_ready(&session) && ((cc_queue_count + 2) <= OPENRIG_USB_CC_QUEUE_LENGTH))
+    {
+        for (uint8_t index = 0; index < 2; index++)
+        {
+            uint8_t tail = (uint8_t)((cc_queue_head + cc_queue_count) % OPENRIG_USB_CC_QUEUE_LENGTH);
+
+            cc_queue[tail][0] = controller;
+            cc_queue[tail][1] = index ? 0 : 127;
+            cc_queue_count++;
+        }
+        (void)openrig_tap_tempo(&tap_tempo, now);
+        tap_count++;
+        tap_time_ms = now;
+    }
     xSemaphoreGive(state_mutex);
 }
 
@@ -268,6 +361,42 @@ uint8_t openrig_usb_tuner_on(void)
     return on;
 }
 
+void openrig_usb_toggle_category(uint8_t category)
+{
+    if ((state_mutex == NULL) || (xSemaphoreTake(state_mutex, pdMS_TO_TICKS(100)) != pdTRUE))
+        return;
+    if (connected)
+        (void)openrig_session_toggle_category(&session, category);
+    xSemaphoreGive(state_mutex);
+}
+
+void openrig_usb_set_looper_stream(uint8_t enabled)
+{
+    if ((state_mutex == NULL) || (xSemaphoreTake(state_mutex, pdMS_TO_TICKS(100)) != pdTRUE))
+        return;
+    if (connected)
+        openrig_session_set_looper_stream(&session, enabled);
+    xSemaphoreGive(state_mutex);
+}
+
+void openrig_usb_looper(uint8_t op, uint8_t loop, uint8_t value)
+{
+    if ((state_mutex == NULL) || (xSemaphoreTake(state_mutex, pdMS_TO_TICKS(100)) != pdTRUE))
+        return;
+    if (connected)
+        openrig_session_looper(&session, op, loop, value);
+    xSemaphoreGive(state_mutex);
+}
+
+void openrig_usb_looper_select_next(void)
+{
+    if ((state_mutex == NULL) || (xSemaphoreTake(state_mutex, pdMS_TO_TICKS(100)) != pdTRUE))
+        return;
+    if (connected)
+        openrig_session_looper_select_next(&session);
+    xSemaphoreGive(state_mutex);
+}
+
 uint8_t openrig_usb_get_status(OpenRigStatus* status)
 {
     const OpenRigProtocolState* protocol = &session.protocol;
@@ -301,9 +430,15 @@ uint8_t openrig_usb_get_status(OpenRigStatus* status)
     status->tuner_note = protocol->tuner_note;
     status->tuner_cents = protocol->tuner_cents;
     status->tuner_locked = protocol->tuner_locked;
+    status->looper_supported = (protocol->features & OPENRIG_FEATURE_LOOPER) != 0;
+    status->looper_known = protocol->looper_known;
+    status->looper = protocol->looper;
     status->sent_count = session.sent_count;
     status->received_count = session.received_count;
     status->transport_error_count = transport_error_count;
+    status->tap_bpm = tap_tempo.bpm;
+    status->tap_count = tap_count;
+    status->tap_time_ms = tap_time_ms;
     xSemaphoreGive(state_mutex);
     return 1;
 }

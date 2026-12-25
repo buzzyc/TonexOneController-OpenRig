@@ -55,9 +55,17 @@ typedef struct
     uint8_t tuner_note;
     int8_t tuner_cents;
     uint8_t tuner_locked;
+    uint8_t looper_supported;
+    uint8_t looper_known;
+    OpenRigLooper looper;
     uint32_t sent_count;
     uint32_t received_count;
     uint32_t transport_error_count;
+    // Tempo counted from the controller's own tap tempo presses (0 = none yet); tap_count
+    // changes with every tap sent, tap_time_ms is when the last one was sent.
+    uint8_t tap_bpm;
+    uint32_t tap_count;
+    uint32_t tap_time_ms;
 } OpenRigStatus;
 
 void openrig_usb_init(class_driver_t* driver_obj, uint16_t vendor_id, uint16_t product_id,
@@ -70,12 +78,25 @@ void openrig_usb_select_preset(uint8_t slot);
 void openrig_usb_request_blocks(void);
 void openrig_usb_request_parameters(void);
 void openrig_usb_set_parameter(uint8_t parameter, uint8_t value);
+// Sets the parameter to 0 when it is at least on_threshold, otherwise to on_value. Nothing
+// happens until the pedal has reported the parameter.
+void openrig_usb_toggle_parameter(uint8_t parameter, uint8_t on_value, uint8_t on_threshold);
+// Queues a control change on MIDI channel 1 for the pedal's own MIDI map (it is not part of the
+// SysEx protocol, so the pedal acts on it only when the user has mapped it).
+void openrig_usb_send_cc(uint8_t controller, uint8_t value);
+// A tap tempo press: the control change at 127 then 0, as a momentary switch mapped to Tap Tempo
+// sends, and the tap counted for the tempo shown on screen.
+void openrig_usb_tap_tempo(uint8_t controller);
 void openrig_usb_set_block_enabled(uint8_t block, uint8_t enabled);
 void openrig_usb_toggle_block_enabled(uint8_t block);
 void openrig_usb_set_block_parameter(uint8_t block, uint8_t index, uint8_t value);
 void openrig_usb_set_tuner(uint8_t enabled);
 void openrig_usb_toggle_tuner(void);
 uint8_t openrig_usb_tuner_on(void);
+void openrig_usb_toggle_category(uint8_t category);
+void openrig_usb_set_looper_stream(uint8_t enabled);
+void openrig_usb_looper(uint8_t op, uint8_t loop, uint8_t value);
+void openrig_usb_looper_select_next(void);
 uint8_t openrig_usb_get_status(OpenRigStatus* status);
 
 #ifdef __cplusplus

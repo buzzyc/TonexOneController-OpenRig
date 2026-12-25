@@ -46,6 +46,7 @@ limitations under the License.
 #include "midi_helper.h"
 #include "tonex_params.h"
 #include "openrig_usb.h"
+#include "openrig_buttons.h"
 #include "esp_timer.h"
 
 #define FOOTSWITCH_TASK_STACK_SIZE          (3 * 1024)
@@ -107,22 +108,6 @@ typedef struct
 
 static tFootswitchControl FootswitchControl;
 static SemaphoreHandle_t I2CMutexHandle;
-#if CONFIG_TONEX_CONTROLLER_OPENRIG_CONTROLLER
-#define OPENRIG_PRESS_MIN_MS          30
-#define OPENRIG_TUNER_HOLD_MS         3000
-
-enum OpenRigFootswitchState
-{
-    OPENRIG_FOOTSWITCH_IDLE,
-    OPENRIG_FOOTSWITCH_LEFT,
-    OPENRIG_FOOTSWITCH_RIGHT,
-    OPENRIG_FOOTSWITCH_WAIT_RELEASE
-};
-
-static uint8_t openrig_footswitch_state;
-static uint32_t openrig_footswitch_press_ms;
-static uint8_t openrig_footswitch_fired;
-#endif
 
 static const __attribute__((unused)) tFootswitchLayoutEntry FootswitchLayouts[FOOTSWITCH_LAYOUT_LAST] = 
 {
@@ -513,24 +498,12 @@ static void __attribute__((unused)) footswitch_handle_dual_mode(tFootswitchHandl
 }
 
 #if CONFIG_TONEX_CONTROLLER_OPENRIG_CONTROLLER
-// FS1 (left): previous preset, fires once after a short debounce.
-// FS2 (right): next preset on release; held 3 s toggles the tuner.
-// While the tuner is open, a short press of either switch closes it instead.
-static void openrig_footswitch_short_press(int delta)
-{
-    if (openrig_usb_tuner_on())
-        openrig_usb_set_tuner(0);
-    else
-        openrig_usb_step_preset(delta);
-}
-
+// FS1 and FS2 run the actions of the Buttons page; see openrig_buttons_footswitch_poll().
 static void footswitch_handle_openrig(tFootswitchHandler* handler)
 {
     uint16_t values = 0;
     uint8_t left = 0;
     uint8_t right = 0;
-    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000U);
-    uint32_t held;
 
     if (handler->footswitch_multiple_reader(&values) != ESP_OK)
         return;
@@ -540,67 +513,7 @@ static void footswitch_handle_openrig(tFootswitchHandler* handler)
     if (FOOTSWITCH_2 >= 0)
         right = ((values & (1U << FOOTSWITCH_2)) == 0);
 
-    held = now - openrig_footswitch_press_ms;
-
-    switch (openrig_footswitch_state)
-    {
-        case OPENRIG_FOOTSWITCH_IDLE:
-        {
-            if (left || right)
-            {
-                openrig_footswitch_state = (left && right) ? OPENRIG_FOOTSWITCH_WAIT_RELEASE :
-                                           (left ? OPENRIG_FOOTSWITCH_LEFT : OPENRIG_FOOTSWITCH_RIGHT);
-                openrig_footswitch_press_ms = now;
-                openrig_footswitch_fired = 0;
-            }
-        } break;
-
-        case OPENRIG_FOOTSWITCH_LEFT:
-        {
-            if (!left)
-            {
-                openrig_footswitch_state = OPENRIG_FOOTSWITCH_IDLE;
-            }
-            else if (right)
-            {
-                openrig_footswitch_state = OPENRIG_FOOTSWITCH_WAIT_RELEASE;
-            }
-            else if (!openrig_footswitch_fired && (held >= OPENRIG_PRESS_MIN_MS))
-            {
-                openrig_footswitch_fired = 1;
-                openrig_footswitch_short_press(-1);
-            }
-        } break;
-
-        case OPENRIG_FOOTSWITCH_RIGHT:
-        {
-            if (left)
-            {
-                openrig_footswitch_state = OPENRIG_FOOTSWITCH_WAIT_RELEASE;
-            }
-            else if (right)
-            {
-                if (!openrig_footswitch_fired && (held >= OPENRIG_TUNER_HOLD_MS))
-                {
-                    openrig_footswitch_fired = 1;
-                    openrig_usb_toggle_tuner();
-                }
-            }
-            else
-            {
-                if (!openrig_footswitch_fired && (held >= OPENRIG_PRESS_MIN_MS))
-                    openrig_footswitch_short_press(1);
-                openrig_footswitch_state = OPENRIG_FOOTSWITCH_IDLE;
-            }
-        } break;
-
-        case OPENRIG_FOOTSWITCH_WAIT_RELEASE:
-        default:
-        {
-            if (!left && !right)
-                openrig_footswitch_state = OPENRIG_FOOTSWITCH_IDLE;
-        } break;
-    }
+    openrig_buttons_footswitch_poll(left, right, (uint32_t)(esp_timer_get_time() / 1000U));
 }
 #endif
 

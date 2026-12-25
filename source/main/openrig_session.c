@@ -33,12 +33,29 @@ static int openrig_session_send(OpenRigSession* session, uint32_t now_ms, OpenRi
 
 static uint8_t openrig_session_streams(const OpenRigSession* session)
 {
-    return session->tuner_on ? OPENRIG_STREAM_TUNER : 0;
+    uint8_t streams = session->tuner_on ? OPENRIG_STREAM_TUNER : 0;
+
+    if (session->looper_subscribed)
+        streams |= OPENRIG_STREAM_LOOPER;
+    return streams;
+}
+
+// Footswitch setup is pedal-wide, so a preset change must not drop an edit of it.
+static uint8_t openrig_session_pedal_setting(uint8_t parameter)
+{
+    return (parameter == OPENRIG_FOOTSWITCH_MODE_PARAMETER_ID) ||
+           (parameter == OPENRIG_AB_PRESET_A_PARAMETER_ID) ||
+           (parameter == OPENRIG_AB_PRESET_B_PARAMETER_ID) ||
+           (parameter == OPENRIG_PEDALBOARD_FOCUS_PARAMETER_ID);
 }
 
 static void openrig_session_clear_pending_edits(OpenRigSession* session)
 {
-    memset(session->parameter_pending, 0, sizeof(session->parameter_pending));
+    for (uint8_t parameter = 0; parameter < OPENRIG_PARAMETER_COUNT; parameter++)
+    {
+        if (!openrig_session_pedal_setting(parameter))
+            session->parameter_pending[parameter] = 0;
+    }
     memset(session->block_enable_pending, 0, sizeof(session->block_enable_pending));
     memset(session->block_parameter_pending, 0, sizeof(session->block_parameter_pending));
 }
@@ -66,7 +83,7 @@ static void openrig_session_send_pending_edit(OpenRigSession* session, uint32_t 
                 continue;
 
             payload[0] = parameter;
-            payload[1] = session->protocol.parameters[parameter];
+            payload[1] = session->parameter_value[parameter];
             if (openrig_session_send(session, now_ms, send, context, OPENRIG_CMD_SET_PARAM,
                                      payload, 2) != 0)
                 return;
@@ -162,6 +179,9 @@ void openrig_session_on_message(OpenRigSession* session, const uint8_t* message,
         case OPENRIG_CMD_HELLO_REPLY:
             session->hello_status = session->protocol.compatible ?
                                     OPENRIG_HELLO_OK : OPENRIG_HELLO_INCOMPATIBLE;
+            // Footswitch mode, A/B presets and Pedalboard focus are needed on every screen.
+            if (session->protocol.compatible)
+                session->params_get_pending = 1;
             break;
 
         case OPENRIG_CMD_PRESET:
@@ -174,6 +194,13 @@ void openrig_session_on_message(OpenRigSession* session, const uint8_t* message,
         case OPENRIG_CMD_PARAMS:
         {
             uint8_t tuner_now = session->protocol.parameters[OPENRIG_TUNER_PARAMETER_ID];
+
+            // An edit not sent yet still wins over the value the pedal reported before it.
+            for (uint8_t parameter = OPENRIG_FIRST_PARAMETER_ID; parameter <= OPENRIG_LAST_PARAMETER_ID; parameter++)
+            {
+                if (session->parameter_pending[parameter])
+                    session->protocol.parameters[parameter] = session->parameter_value[parameter];
+            }
 
             // Follow a tuner toggled on the pedal (its own 3-second hold) so the screen matches.
             if (session->protocol.parameter_valid[OPENRIG_TUNER_PARAMETER_ID] &&
@@ -263,6 +290,17 @@ void openrig_session_tick(OpenRigSession* session, uint32_t now_ms, OpenRigSendF
             session->select_pending = 0;
     }
 
+    if (session->looper_queue_count > 0)
+    {
+        const uint8_t* command = session->looper_queue[session->looper_queue_head];
+        if (openrig_session_send(session, now_ms, send, context, OPENRIG_CMD_LOOPER, command, 3) == 0)
+        {
+            session->looper_queue_head = (uint8_t)((session->looper_queue_head + 1) %
+                                                   OPENRIG_SESSION_LOOPER_QUEUE_LENGTH);
+            session->looper_queue_count--;
+        }
+    }
+
     if (session->blocks_get_pending)
     {
         if (openrig_session_send(session, now_ms, send, context, OPENRIG_CMD_BLOCKS_GET, NULL, 0) == 0)
@@ -304,7 +342,8 @@ void openrig_session_tick(OpenRigSession* session, uint32_t now_ms, OpenRigSendF
     }
 
     if (session->subscribe_pending ||
-        (session->tuner_on && ((now_ms - session->last_tx_ms) >= OPENRIG_SESSION_KEEPALIVE_MS)))
+        ((openrig_session_streams(session) != 0) &&
+         ((now_ms - session->last_tx_ms) >= OPENRIG_SESSION_KEEPALIVE_MS)))
     {
         payload[0] = openrig_session_streams(session);
         if (openrig_session_send(session, now_ms, send, context, OPENRIG_CMD_SUBSCRIBE, payload, 1) == 0)
@@ -390,6 +429,7 @@ void openrig_session_set_parameter(OpenRigSession* session, uint8_t parameter, u
 
     session->protocol.parameters[parameter] = value;
     session->protocol.parameter_valid[parameter] = 1;
+    session->parameter_value[parameter] = value;
     session->parameter_pending[parameter] = 1;
 }
 
@@ -446,4 +486,106 @@ void openrig_session_set_tuner(OpenRigSession* session, uint8_t enabled)
     session->tuner_change_pending = 1;
     if (!enabled)
         session->protocol.tuner_active = 0;
+}
+
+uint8_t openrig_session_toggle_category(OpenRigSession* session, uint8_t category)
+{
+    uint8_t block;
+
+    if (!openrig_session_ready(session) || !session->protocol.blocks_known)
+        return OPENRIG_BLOCK_COUNT;
+
+    block = openrig_protocol_find_category_block(session->protocol.block, session->protocol.chain_order,
+                                                 category);
+    if (block < OPENRIG_BLOCK_COUNT)
+        openrig_session_toggle_block_enabled(session, block);
+    return block;
+}
+
+static uint8_t openrig_session_looper_ready(const OpenRigSession* session)
+{
+    return openrig_session_ready(session) && ((session->protocol.features & OPENRIG_FEATURE_LOOPER) != 0);
+}
+
+void openrig_session_set_looper_stream(OpenRigSession* session, uint8_t enabled)
+{
+    if (!openrig_session_looper_ready(session))
+        return;
+
+    enabled = enabled ? 1 : 0;
+    if (enabled != session->looper_subscribed)
+    {
+        session->looper_subscribed = enabled;
+        session->subscribe_pending = 1;
+    }
+    // The stream only runs once the looper's memory is ready; this answers either way.
+    if (enabled)
+        openrig_session_looper(session, OPENRIG_LOOPER_REQUEST_STATE, 0, 0);
+}
+
+void openrig_session_looper(OpenRigSession* session, uint8_t op, uint8_t loop, uint8_t value)
+{
+    uint8_t* command;
+
+    if (!openrig_session_looper_ready(session) || (op == 0) || (op > 127) || (loop > 127) ||
+        (value > 127) || (session->looper_queue_count >= OPENRIG_SESSION_LOOPER_QUEUE_LENGTH))
+        return;
+
+    command = session->looper_queue[(session->looper_queue_head + session->looper_queue_count) %
+                                    OPENRIG_SESSION_LOOPER_QUEUE_LENGTH];
+    command[0] = op;
+    command[1] = loop;
+    command[2] = value;
+    session->looper_queue_count++;
+
+    // The pedal answers with LOOPER_STATE; reflect the selection now so quick presses step on.
+    if ((op == OPENRIG_LOOPER_SELECT) && (loop <= OPENRIG_LOOP_ALL))
+        session->protocol.looper.selected = loop;
+}
+
+void openrig_session_looper_select_next(OpenRigSession* session)
+{
+    uint8_t next = 0;
+
+    if (session->protocol.looper_known)
+        next = (uint8_t)((session->protocol.looper.selected + 1) % (OPENRIG_LOOP_ALL + 1));
+    openrig_session_looper(session, OPENRIG_LOOPER_SELECT, next, 0);
+}
+
+uint8_t openrig_tap_tempo(OpenRigTapTempo* tap, uint32_t now_ms)
+{
+    uint32_t total = 0;
+    uint32_t gaps = 0;
+    uint32_t bpm;
+
+    if ((tap->count > OPENRIG_TAP_COUNT) ||
+        ((tap->count > 0) && ((uint32_t)(now_ms - tap->time_ms[tap->count - 1]) > OPENRIG_TAP_RESET_MS)))
+        tap->count = 0;
+    if (tap->count == OPENRIG_TAP_COUNT)
+    {
+        memmove(&tap->time_ms[0], &tap->time_ms[1], (OPENRIG_TAP_COUNT - 1) * sizeof(tap->time_ms[0]));
+        tap->count--;
+    }
+    tap->time_ms[tap->count++] = now_ms;
+
+    for (uint8_t index = 1; index < tap->count; index++)
+    {
+        uint32_t gap = tap->time_ms[index] - tap->time_ms[index - 1];
+
+        if ((gap > OPENRIG_TAP_MIN_GAP_MS) && (gap < OPENRIG_TAP_RESET_MS))
+        {
+            total += gap;
+            gaps++;
+        }
+    }
+    if (gaps == 0)
+        return tap->bpm;
+
+    bpm = ((60000U * gaps) + (total / 2U)) / total;
+    if (bpm < OPENRIG_TAP_MIN_BPM)
+        bpm = OPENRIG_TAP_MIN_BPM;
+    if (bpm > OPENRIG_TAP_MAX_BPM)
+        bpm = OPENRIG_TAP_MAX_BPM;
+    tap->bpm = (uint8_t)bpm;
+    return tap->bpm;
 }

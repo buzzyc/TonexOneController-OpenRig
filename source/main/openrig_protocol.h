@@ -41,9 +41,13 @@ extern "C" {
 #define OPENRIG_LAST_PARAMETER_ID           44
 #define OPENRIG_PARAMETER_COUNT             (OPENRIG_LAST_PARAMETER_ID + 1)
 #define OPENRIG_MAX_SYSEX_LENGTH            512
+#define OPENRIG_LOOP_COUNT                  3
+// LOOPER loop argument / LOOPER_STATE selection for "all loops".
+#define OPENRIG_LOOP_ALL                    3
 
 enum OpenRigHostCommand
 {
+    OPENRIG_CMD_LOOPER = 0x0B,
     OPENRIG_CMD_SET_PARAM = 0x26,
     OPENRIG_CMD_SELECT_PRESET = 0x27,
     OPENRIG_CMD_HELLO = 0x28,
@@ -60,6 +64,7 @@ enum OpenRigPedalCommand
 {
     OPENRIG_CMD_TUNER = 0x49,
     OPENRIG_CMD_CHAIN = 0x4F,
+    OPENRIG_CMD_LOOPER_STATE = 0x5C,
     OPENRIG_CMD_PARAM = 0x5D,
     OPENRIG_CMD_PRESET = 0x5E,
     OPENRIG_CMD_ERROR = 0x5F,
@@ -94,6 +99,25 @@ enum OpenRigStream
     OPENRIG_STREAM_TUNER = 1U << 0,
     OPENRIG_STREAM_METERS = 1U << 1,
     OPENRIG_STREAM_LOOPER = 1U << 2,
+};
+
+// Public LOOPER (0x0B) operations used by the controller (sysex-protocol.md 4.7).
+enum OpenRigLooperOp
+{
+    OPENRIG_LOOPER_SELECT = 1,
+    OPENRIG_LOOPER_TAP_SELECTED = 2,
+    OPENRIG_LOOPER_STOP_ALL = 4,
+    OPENRIG_LOOPER_REQUEST_STATE = 6,
+    OPENRIG_LOOPER_TAP = 9,
+    OPENRIG_LOOPER_CLEAR = 10,
+};
+
+enum OpenRigLoopState
+{
+    OPENRIG_LOOP_EMPTY,
+    OPENRIG_LOOP_RECORDING,
+    OPENRIG_LOOP_PLAYING,
+    OPENRIG_LOOP_MUTED,
 };
 
 enum OpenRigParseResult
@@ -138,6 +162,23 @@ typedef struct
 
 typedef struct
 {
+    uint8_t state;
+    uint8_t level;
+    uint16_t length_tenths;
+} OpenRigLoop;
+
+// Public part of LOOPER_STATE 0x5C; the private bytes after it are not read.
+typedef struct
+{
+    uint8_t selected;
+    uint8_t memory_percent;
+    // 1 after "stop all": the next press restarts the loops together from the top.
+    uint8_t restart;
+    OpenRigLoop loop[OPENRIG_LOOP_COUNT];
+} OpenRigLooper;
+
+typedef struct
+{
     uint8_t hello_received;
     uint8_t compatible;
     uint8_t protocol_major;
@@ -169,6 +210,9 @@ typedef struct
     int8_t tuner_cents;
     uint8_t tuner_locked;
 
+    OpenRigLooper looper;
+    uint8_t looper_known;
+
     uint8_t error_command;
     uint8_t error_code;
     uint32_t parse_error_count;
@@ -191,6 +235,10 @@ uint32_t openrig_reassembler_feed(OpenRigSysexReassembler* reassembler, const ui
                                    size_t usb_length, OpenRigSysexCallback callback, void* context);
 enum OpenRigParseResult openrig_protocol_parse(OpenRigProtocolState* state, const uint8_t* message,
                                                size_t length);
+
+// First block of the category in chain order, or OPENRIG_BLOCK_COUNT when the preset has none.
+uint8_t openrig_protocol_find_category_block(const OpenRigBlock block[OPENRIG_BLOCK_COUNT],
+                                             const uint8_t order[OPENRIG_BLOCK_COUNT], uint8_t category);
 
 size_t openrig_protocol_build_sysex(uint8_t* output, size_t output_size, uint8_t command,
                                     const uint8_t* payload, size_t payload_length);

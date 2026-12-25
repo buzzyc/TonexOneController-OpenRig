@@ -29,7 +29,9 @@ typedef struct
     uint8_t category;
     uint8_t model;
     const char* name;
+    const char* short_name;         // at most 14 characters, for tiles
     const char* parameter[4];
+    const char* parameter_short[4];
     uint8_t parameter_used_mask;
 } OpenRigCatalogModel;
 

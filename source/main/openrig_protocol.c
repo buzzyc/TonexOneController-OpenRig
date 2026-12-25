@@ -350,6 +350,26 @@ enum OpenRigParseResult openrig_protocol_parse(OpenRigProtocolState* state, cons
             state->tuner_locked = payload[3] != 0;
         } break;
 
+        case OPENRIG_CMD_LOOPER_STATE:
+        {
+            if (payload_length < (3 + (4 * OPENRIG_LOOP_COUNT)))
+                goto truncated;
+            if (payload[0] > OPENRIG_LOOP_ALL)
+                goto invalid;
+
+            state->looper.selected = payload[0];
+            state->looper.memory_percent = payload[1];
+            state->looper.restart = payload[2] != 0;
+            for (uint8_t index = 0; index < OPENRIG_LOOP_COUNT; index++)
+            {
+                const uint8_t* record = &payload[3 + (4 * index)];
+                state->looper.loop[index].state = record[0];
+                state->looper.loop[index].level = record[1];
+                state->looper.loop[index].length_tenths = (uint16_t)(record[2] | ((uint16_t)record[3] << 7));
+            }
+            state->looper_known = 1;
+        } break;
+
         case OPENRIG_CMD_ERROR:
         {
             if (payload_length < 2)
@@ -372,6 +392,21 @@ truncated:
 invalid:
     state->parse_error_count++;
     return OPENRIG_PARSE_INVALID;
+}
+
+uint8_t openrig_protocol_find_category_block(const OpenRigBlock block[OPENRIG_BLOCK_COUNT],
+                                             const uint8_t order[OPENRIG_BLOCK_COUNT], uint8_t category)
+{
+    if ((block == NULL) || (order == NULL) || (category == 0))
+        return OPENRIG_BLOCK_COUNT;
+
+    for (uint8_t index = 0; index < OPENRIG_BLOCK_COUNT; index++)
+    {
+        uint8_t id = order[index];
+        if ((id < OPENRIG_BLOCK_COUNT) && (block[id].category == category))
+            return id;
+    }
+    return OPENRIG_BLOCK_COUNT;
 }
 
 size_t openrig_protocol_build_sysex(uint8_t* output, size_t output_size, uint8_t command,

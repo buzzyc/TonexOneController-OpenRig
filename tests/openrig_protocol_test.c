@@ -316,7 +316,77 @@ static void test_catalog_labels(void)
     model = openrig_catalog_find_model(15, 0);
     assert(model != NULL && strcmp(model->name, "Dynamic EQ") == 0);
     assert(model->parameter_used_mask == 0x07);
-    assert(strcmp(openrig_catalog_category_name(15), "Dynamic EQ") == 0);
+    assert(strcmp(openrig_catalog_category_name(15), "Extended FX") == 0);
+
+    /* Added by FW 1.4.x; short names come from the catalog too. */
+    model = openrig_catalog_find_model(9, 8);
+    assert(model != NULL && strcmp(model->name, "Twin Echo") == 0);
+    assert(strcmp(model->parameter[3], "Mod Depth") == 0);
+    assert(strcmp(model->parameter_short[1], "Fdbk") == 0);
+    model = openrig_catalog_find_model(2, 0);
+    assert(model != NULL && strcmp(model->short_name, "Opto Comp") == 0);
+}
+
+static void test_looper_state(void)
+{
+    OpenRigProtocolState state;
+    uint8_t message[64];
+    size_t length;
+    /* Loop 2 selected, 34 % used; loop 1 playing 12.4 s, loop 2 recording 30.0 s, loop 3 empty,
+       followed by the private bytes the pedal appends (ignored). */
+    uint8_t payload[3 + 12 + 15] =
+    {
+        1, 34, 0,
+        OPENRIG_LOOP_PLAYING, 127, 124, 0,
+        OPENRIG_LOOP_RECORDING, 100, 300 & 0x7F, 300 >> 7,
+        OPENRIG_LOOP_EMPTY, 127, 0, 0,
+    };
+
+    openrig_protocol_state_init(&state);
+    length = openrig_protocol_build_sysex(message, sizeof(message), OPENRIG_CMD_LOOPER_STATE,
+                                          payload, sizeof(payload));
+    assert(openrig_protocol_parse(&state, message, length) == OPENRIG_PARSE_OK);
+    assert(state.looper_known);
+    assert(state.looper.selected == 1 && state.looper.memory_percent == 34 && !state.looper.restart);
+    assert(state.looper.loop[0].state == OPENRIG_LOOP_PLAYING && state.looper.loop[0].length_tenths == 124);
+    assert(state.looper.loop[1].level == 100 && state.looper.loop[1].length_tenths == 300);
+    assert(state.looper.loop[2].state == OPENRIG_LOOP_EMPTY);
+
+    /* The public part alone (no private bytes) is enough; "all loops" selected after stop all. */
+    payload[0] = OPENRIG_LOOP_ALL;
+    payload[2] = 1;
+    length = openrig_protocol_build_sysex(message, sizeof(message), OPENRIG_CMD_LOOPER_STATE, payload, 15);
+    assert(openrig_protocol_parse(&state, message, length) == OPENRIG_PARSE_OK);
+    assert(state.looper.selected == OPENRIG_LOOP_ALL && state.looper.restart);
+
+    length = openrig_protocol_build_sysex(message, sizeof(message), OPENRIG_CMD_LOOPER_STATE, payload, 14);
+    assert(openrig_protocol_parse(&state, message, length) == OPENRIG_PARSE_TRUNCATED);
+    payload[0] = 4;
+    length = openrig_protocol_build_sysex(message, sizeof(message), OPENRIG_CMD_LOOPER_STATE, payload, 15);
+    assert(openrig_protocol_parse(&state, message, length) == OPENRIG_PARSE_INVALID);
+    assert(state.looper.selected == OPENRIG_LOOP_ALL);
+}
+
+static void test_find_category_block(void)
+{
+    OpenRigBlock block[OPENRIG_BLOCK_COUNT];
+    uint8_t order[OPENRIG_BLOCK_COUNT];
+
+    memset(block, 0, sizeof(block));
+    for (uint8_t index = 0; index < OPENRIG_BLOCK_COUNT; index++)
+    {
+        block[index].category = 1;
+        order[index] = (uint8_t)(OPENRIG_BLOCK_COUNT - 1 - index);
+    }
+    block[2].category = 3;
+    block[9].category = 3;
+    block[5].category = 9;
+
+    /* The first match in chain order wins, not the lowest block id. */
+    assert(openrig_protocol_find_category_block(block, order, 3) == 9);
+    assert(openrig_protocol_find_category_block(block, order, 9) == 5);
+    assert(openrig_protocol_find_category_block(block, order, 10) == OPENRIG_BLOCK_COUNT);
+    assert(openrig_protocol_find_category_block(block, order, 0) == OPENRIG_BLOCK_COUNT);
 }
 
 int main(void)
@@ -328,6 +398,8 @@ int main(void)
     test_chain_order();
     test_invalid_and_non_openrig_messages();
     test_catalog_labels();
+    test_looper_state();
+    test_find_category_block();
     puts("openrig_protocol_test: ok");
     return 0;
 }

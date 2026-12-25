@@ -38,6 +38,7 @@ limitations under the License.
 #include "usb_tonex_one.h"
 #include "tonex_params.h"
 #include "openrig_usb.h"
+#include "openrig_buttons.h"
 #include "valeton_params.h"
 #include "midi_helper.h"
 #include "midi_helper_tonex.h"
@@ -248,6 +249,17 @@ uint8_t midi_helper_process_incoming_data(uint8_t* data, uint8_t length, uint8_t
                 if (channel == midi_channel)
                 {
                     //ESP_LOGW(TAG, "Midi PC val %d", (int)*ptr);
+
+#if CONFIG_TONEX_CONTROLLER_OPENRIG_CONTROLLER
+                    // OpenRig: programs 1..16 run the actions of the Buttons page.
+                    if (usb_get_connected_modeller_type() == AMP_MODELLER_OPENRIG_TONEX_ONE)
+                    {
+                        (void)openrig_buttons_program(*ptr);
+                        ptr++;
+                        bytes_processed++;
+                        break;
+                    }
+#endif
 
                     // load the mapped value for this program change value
                     uint8_t map_val = control_get_pc_map()[*ptr];

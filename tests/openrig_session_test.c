@@ -80,8 +80,10 @@ static void connect_with_features(OpenRigSession* session, uint8_t features)
 
     sent_count = 0;
     openrig_session_tick(session, 100, capture_send, NULL);
-    assert(sent_count == 1);
+    assert(sent_count == 2);
     assert(sent[0].command == OPENRIG_CMD_PRESETS_GET);
+    // Footswitch mode, A/B presets and Pedalboard focus are read once per connection.
+    assert(sent[1].command == OPENRIG_CMD_PARAMS_GET);
 
     // Slots 0, 1 and 3 hold captures; slot 3 is named "Lead".
     presets[offset++] = 3;
@@ -459,6 +461,186 @@ static void test_knob_lock_is_settable(void)
     assert(sent_count == 0);
 }
 
+static void feed_looper_state(OpenRigSession* session, uint8_t selected)
+{
+    uint8_t state[3 + (4 * OPENRIG_LOOP_COUNT)] = { selected, 10, 0 };
+    feed(session, OPENRIG_CMD_LOOPER_STATE, state, sizeof(state));
+    assert(session->protocol.looper_known && session->protocol.looper.selected == selected);
+}
+
+static void test_looper_stream_only_while_open(void)
+{
+    OpenRigSession session;
+
+    connect(&session);
+    openrig_session_set_looper_stream(&session, 1);
+    openrig_session_tick(&session, 1000, capture_send, NULL);
+    assert(sent_count == 2);
+    assert(sent[0].command == OPENRIG_CMD_LOOPER);
+    assert(sent[0].payload[0] == OPENRIG_LOOPER_REQUEST_STATE);
+    assert(sent[1].command == OPENRIG_CMD_SUBSCRIBE);
+    assert(sent[1].payload[0] == OPENRIG_STREAM_LOOPER);
+
+    // The stream ends 5 s after the last message, so it is kept alive while open.
+    sent_count = 0;
+    tick_range(&session, 1010, 7000, 10);
+    assert(sent_count >= 3);
+    for (size_t index = 0; index < sent_count; index++)
+        assert(sent[index].command == OPENRIG_CMD_SUBSCRIBE && sent[index].payload[0] == OPENRIG_STREAM_LOOPER);
+
+    // With the tuner open as well, both streams stay subscribed.
+    sent_count = 0;
+    openrig_session_set_tuner(&session, 1);
+    openrig_session_tick(&session, 7000, capture_send, NULL);
+    assert(sent_count == 2 && sent[1].command == OPENRIG_CMD_SUBSCRIBE);
+    assert(sent[1].payload[0] == (OPENRIG_STREAM_LOOPER | OPENRIG_STREAM_TUNER));
+    openrig_session_set_tuner(&session, 0);
+    openrig_session_tick(&session, 7010, capture_send, NULL);
+
+    // Leaving the view unsubscribes; the wire is then quiet.
+    sent_count = 0;
+    openrig_session_set_looper_stream(&session, 0);
+    openrig_session_tick(&session, 7020, capture_send, NULL);
+    assert(sent_count == 1);
+    assert(sent[0].command == OPENRIG_CMD_SUBSCRIBE && sent[0].payload[0] == 0);
+    sent_count = 0;
+    feed_looper_state(&session, 1);
+    tick_range(&session, 7030, 60000, 10);
+    assert(sent_count == 0);
+}
+
+static void test_looper_commands_in_order(void)
+{
+    OpenRigSession session;
+
+    connect(&session);
+
+    // Unknown state: the first press selects loop 1.
+    openrig_session_looper_select_next(&session);
+    openrig_session_tick(&session, 1000, capture_send, NULL);
+    assert(sent_count == 1);
+    assert(sent[0].command == OPENRIG_CMD_LOOPER && sent[0].length == 3);
+    assert(sent[0].payload[0] == OPENRIG_LOOPER_SELECT && sent[0].payload[1] == 0);
+
+    // Loop 3 selected: next is all loops, then back to loop 1, even before the pedal replies.
+    sent_count = 0;
+    feed_looper_state(&session, 2);
+    openrig_session_looper_select_next(&session);
+    openrig_session_looper_select_next(&session);
+    openrig_session_looper(&session, OPENRIG_LOOPER_STOP_ALL, 0, 0);
+    tick_range(&session, 1010, 1100, 10);
+    assert(sent_count == 3);
+    assert(sent[0].payload[0] == OPENRIG_LOOPER_SELECT && sent[0].payload[1] == OPENRIG_LOOP_ALL);
+    assert(sent[1].payload[0] == OPENRIG_LOOPER_SELECT && sent[1].payload[1] == 0);
+    assert(sent[2].payload[0] == OPENRIG_LOOPER_STOP_ALL);
+
+    // A failed send is retried; a full queue drops new commands instead of overwriting.
+    sent_count = 0;
+    for (uint8_t index = 0; index < OPENRIG_SESSION_LOOPER_QUEUE_LENGTH + 2; index++)
+        openrig_session_looper(&session, OPENRIG_LOOPER_TAP, (uint8_t)(index % 3), 0);
+    fail_sends = 1;
+    openrig_session_tick(&session, 2000, capture_send, NULL);
+    fail_sends = 0;
+    tick_range(&session, 2010, 3000, 10);
+    assert(sent_count == OPENRIG_SESSION_LOOPER_QUEUE_LENGTH);
+    for (size_t index = 0; index < sent_count; index++)
+        assert(sent[index].payload[0] == OPENRIG_LOOPER_TAP && sent[index].payload[1] == (index % 3));
+}
+
+static void test_looper_needs_feature_bit(void)
+{
+    OpenRigSession session;
+
+    connect_with_features(&session, 0x1E);
+    openrig_session_set_looper_stream(&session, 1);
+    openrig_session_looper_select_next(&session);
+    openrig_session_looper(&session, OPENRIG_LOOPER_STOP_ALL, 0, 0);
+    tick_range(&session, 1000, 10000, 10);
+    assert(sent_count == 0);
+}
+
+static void test_toggle_category_uses_chain_order(void)
+{
+    OpenRigSession session;
+    uint8_t blocks[2 + (OPENRIG_BLOCK_COUNT * 8)] = { 3, OPENRIG_BLOCK_COUNT };
+    size_t offset = 2;
+
+    connect(&session);
+    // Reverse chain order; Drive (3) in blocks 2 (off) and 9 (on), no Reverb (10).
+    for (uint8_t index = 0; index < OPENRIG_BLOCK_COUNT; index++)
+    {
+        uint8_t block = (uint8_t)(OPENRIG_BLOCK_COUNT - 1 - index);
+        blocks[offset++] = block;
+        blocks[offset++] = (block == 9) ? 1 : 0;
+        blocks[offset++] = ((block == 2) || (block == 9)) ? 3 : 9;
+        offset += 5;
+    }
+    assert(openrig_session_toggle_category(&session, 3) == OPENRIG_BLOCK_COUNT);
+    feed(&session, OPENRIG_CMD_BLOCKS, blocks, sizeof(blocks));
+
+    assert(openrig_session_toggle_category(&session, 3) == 9);
+    assert(openrig_session_toggle_category(&session, 10) == OPENRIG_BLOCK_COUNT);
+    openrig_session_tick(&session, 1000, capture_send, NULL);
+    assert(sent_count == 1);
+    assert(sent[0].command == OPENRIG_CMD_BLOCK_SET_ENABLE);
+    assert(sent[0].payload[0] == 9 && sent[0].payload[1] == 0);
+}
+
+static void test_footswitch_settings_survive_preset_change(void)
+{
+    OpenRigSession session;
+    uint8_t pedal_slot = 1;
+    uint8_t old_mode[2] = { OPENRIG_FOOTSWITCH_MODE_PARAMETER_ID, 0 };
+
+    connect(&session);
+    openrig_session_set_parameter(&session, OPENRIG_FOOTSWITCH_MODE_PARAMETER_ID, 127);
+    openrig_session_set_parameter(&session, OPENRIG_PEDALBOARD_FOCUS_PARAMETER_ID, 9);
+    openrig_session_set_parameter(&session, 14, 50);
+
+    // A report from before the edit does not undo it, on screen or on the wire.
+    feed(&session, OPENRIG_CMD_PARAM, old_mode, sizeof(old_mode));
+    assert(session.protocol.parameters[OPENRIG_FOOTSWITCH_MODE_PARAMETER_ID] == 127);
+
+    // A preset change drops the preset's own edits but keeps the pedal-wide ones.
+    feed(&session, OPENRIG_CMD_PRESET, &pedal_slot, 1);
+    tick_range(&session, 1000, 1100, 10);
+    assert(sent_count == 2);
+    for (size_t index = 0; index < sent_count; index++)
+    {
+        assert(sent[index].command == OPENRIG_CMD_SET_PARAM);
+        assert(sent[index].payload[0] != 14);
+        if (sent[index].payload[0] == OPENRIG_FOOTSWITCH_MODE_PARAMETER_ID)
+            assert(sent[index].payload[1] == 127);
+        else
+            assert(sent[index].payload[0] == OPENRIG_PEDALBOARD_FOCUS_PARAMETER_ID &&
+                   sent[index].payload[1] == 9);
+    }
+}
+
+static void test_tap_tempo_follows_the_pedal_rule(void)
+{
+    OpenRigTapTempo tap;
+
+    memset(&tap, 0, sizeof(tap));
+    // One tap gives no tempo; 500 ms gaps give 120 BPM.
+    assert(openrig_tap_tempo(&tap, 1000) == 0);
+    assert(openrig_tap_tempo(&tap, 1500) == 120);
+    assert(openrig_tap_tempo(&tap, 2000) == 120);
+    // The last five taps are averaged, each result rounded to a whole BPM.
+    assert(openrig_tap_tempo(&tap, 2400) == 129);   // 500, 500, 400 ms
+    assert(openrig_tap_tempo(&tap, 2800) == 133);   // 500, 500, 400, 400 ms
+    assert(openrig_tap_tempo(&tap, 3200) == 141);   // the first tap drops out: 500, 400, 400, 400 ms
+    // A pause over 2 s starts a new count and keeps the tempo until two taps give one.
+    assert(openrig_tap_tempo(&tap, 6000) == 141);
+    assert(openrig_tap_tempo(&tap, 7000) == 60);
+    // A double hit (gap of 150 ms or less) doesn't count.
+    assert(openrig_tap_tempo(&tap, 7100) == 60);
+    // Fast taps stop at 240 BPM.
+    memset(&tap, 0, sizeof(tap));
+    assert(openrig_tap_tempo(&tap, 0) == 0);
+    assert(openrig_tap_tempo(&tap, 200) == 240);
+}
+
 int main(void)
 {
     test_hello_retries_only_until_reply();
@@ -475,6 +657,12 @@ int main(void)
     test_chain_requested_once_per_blocks();
     test_chain_waits_for_active_slot_then_times_out();
     test_knob_lock_is_settable();
+    test_looper_stream_only_while_open();
+    test_looper_commands_in_order();
+    test_looper_needs_feature_bit();
+    test_toggle_category_uses_chain_order();
+    test_footswitch_settings_survive_preset_change();
+    test_tap_tempo_follows_the_pedal_rule();
     printf("openrig session tests passed\n");
     return 0;
 }
