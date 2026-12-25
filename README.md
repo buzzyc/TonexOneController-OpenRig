@@ -233,14 +233,36 @@ app-only update keeps them.
 Connect the board's USB-C port to your computer. If it isn't detected for flashing,
 hold **BOOT**, tap **RESET**, then release **BOOT**.
 
-**In a browser (no install):** open the
-[Espressif ESP Tool web flasher](https://espressif.github.io/esptool-js/) in Chrome or
-Edge, set the baud rate to 460800 and press **Connect**. Choose the board's port, enter
-the flash address `0x0` with the full image (or `0x10000` with `TonexController.bin`),
-then press **Program**. Don't press **Erase Flash**. Press **RESET** on the board when it
-finishes.
+### Flash from a browser (step by step)
 
-**With esptool:**
+No software to install. Works in **Chrome or Edge** on Windows, macOS or Linux
+(Firefox and Safari can't talk to serial ports).
+
+1. From the [latest release](../../releases/latest), download
+   `OpenRig_PolarMax_vX.Y.Z_full.bin` for a first install, or `TonexController.bin` to
+   update a board that already runs this firmware.
+2. Connect the board to the computer with a USB-C **data** cable.
+3. Open the [Espressif ESP Tool web flasher](https://espressif.github.io/esptool-js/).
+4. Under **Program**, set **Baudrate** to `460800` and press **Connect**. Pick the
+   board's serial port and press **Connect** in the browser's pop-up. If you aren't
+   sure which port it is, unplug the board and see which one disappears.
+5. In **Flash Address**, enter `0x0` for the full image or `0x10000` for
+   `TonexController.bin`, then choose the file next to it.
+6. Press **Program** and wait for it to reach 100%. The full image takes about two
+   minutes.
+7. Press **RESET** on the board, or unplug and reconnect it. The controller starts
+   on Stage and waits for the ToneX One.
+
+If something goes wrong:
+
+- **No port or Connect fails:** try another cable (some are charge-only), close
+  anything else using the port (Arduino IDE, esptool, a serial monitor), then hold
+  **BOOT**, tap **RESET**, release **BOOT** and press **Connect** again.
+- **Erase Flash** isn't needed. If you pressed it, flash the full image at `0x0`.
+- **Blank or frozen screen after an update:** flash the full image at `0x0`, or
+  [roll back to stock Builty](#rollback-to-stock-builty).
+
+### Flash with esptool
 
 ```text
 python -m esptool --chip esp32s3 --port COMx -b 460800 --before default-reset --after hard-reset write-flash --flash-mode dio --flash-size 16MB --flash-freq 80m 0x0 OpenRig_PolarMax_vX.Y.Z_full.bin
