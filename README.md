@@ -3,7 +3,7 @@
 **A touchscreen and footswitch controller for the
 [OpenRig](https://github.com/askitcommv-bit/openrig-tonex-one) firmware on the IK
 Multimedia ToneX One.** It runs on the Waveshare ESP32-S3 4.3" (4.3B) board used in
-the DIY Pirate / Polar Max V1 enclosure.
+DIY or Polar Max V1 enclosures.
 
 This is a fork of Builty's
 [TonexOneController](https://github.com/Builty/TonexOneController) (V2.5.0.2). It
