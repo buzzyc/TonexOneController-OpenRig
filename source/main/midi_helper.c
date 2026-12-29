@@ -123,7 +123,8 @@ float midi_helper_boolean_midi_to_float(uint8_t midi_value)
 esp_err_t midi_helper_adjust_param_via_midi(uint8_t change_num, uint8_t midi_value)
 {
 #if CONFIG_TONEX_CONTROLLER_OPENRIG_CONTROLLER
-    // Proof of concept: external MIDI does not control the OpenRig pedal.
+    // OpenRig handles MIDI control changes itself (midi_helper_control_change); nothing else
+    // adjusts its parameters by CC.
     if (usb_get_connected_modeller_type() == AMP_MODELLER_OPENRIG_TONEX_ONE)
         return ESP_ERR_NOT_SUPPORTED;
 #endif
@@ -176,6 +177,29 @@ uint16_t midi_helper_get_param_for_change_num(uint8_t change_num, uint8_t midi_v
             return midi_helper_valeton_get_param_for_change_num(change_num, midi_value_1, midi_value_2);
         } break;
     }    
+}
+
+/****************************************************************************
+* NAME:        
+* DESCRIPTION: A control change on the controller's MIDI channel.
+* PARAMETERS:  
+* RETURN:      
+* NOTES:       OpenRig: goes to the pedal's own MIDI map (the tap tempo CC is also
+*              counted for the tempo on screen).
+*****************************************************************************/
+static void midi_helper_control_change(uint8_t channel, uint8_t change_num, uint8_t value)
+{
+#if CONFIG_TONEX_CONTROLLER_OPENRIG_CONTROLLER
+    if (usb_get_connected_modeller_type() == AMP_MODELLER_OPENRIG_TONEX_ONE)
+    {
+        openrig_buttons_midi_message((uint8_t)(0xB0 | channel), change_num, value);
+        return;
+    }
+#else
+    (void)channel;
+#endif
+
+    midi_helper_adjust_param_via_midi(change_num, value);
 }
 
 /****************************************************************************
@@ -251,10 +275,11 @@ uint8_t midi_helper_process_incoming_data(uint8_t* data, uint8_t length, uint8_t
                     //ESP_LOGW(TAG, "Midi PC val %d", (int)*ptr);
 
 #if CONFIG_TONEX_CONTROLLER_OPENRIG_CONTROLLER
-                    // OpenRig: programs 1..16 run the actions of the Buttons page.
+                    // OpenRig: programs 1..16 run the actions of the Buttons page, the rest go
+                    // to the pedal's own MIDI map.
                     if (usb_get_connected_modeller_type() == AMP_MODELLER_OPENRIG_TONEX_ONE)
                     {
-                        (void)openrig_buttons_program(*ptr);
+                        openrig_buttons_midi_message((uint8_t)(0xC0 | channel), *ptr, 0);
                         ptr++;
                         bytes_processed++;
                         break;
@@ -287,7 +312,7 @@ uint8_t midi_helper_process_incoming_data(uint8_t* data, uint8_t length, uint8_t
 
                 if (enable_CC && (channel == midi_channel)) 
                 {
-                    midi_helper_adjust_param_via_midi(change_num, value);
+                    midi_helper_control_change(channel, change_num, value);
                 }
 
                 // control change messages can be multiple appended together, 2 bytes each.
@@ -307,7 +332,7 @@ uint8_t midi_helper_process_incoming_data(uint8_t* data, uint8_t length, uint8_t
 
                         if (enable_CC && (channel == midi_channel)) 
                         {
-                            midi_helper_adjust_param_via_midi(change_num, value);
+                            midi_helper_control_change(channel, change_num, value);
                         }
                     }
                 }

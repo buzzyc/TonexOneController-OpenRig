@@ -464,3 +464,111 @@ size_t openrig_protocol_encode_usb_midi(uint8_t* output, size_t output_size,
 
     return written;
 }
+
+static uint8_t openrig_midi_data_length(uint8_t status)
+{
+    uint8_t kind = status & 0xF0;
+
+    return ((kind == 0xC0) || (kind == 0xD0)) ? 1 : 2;
+}
+
+void openrig_midi_parser_init(OpenRigMidiParser* parser)
+{
+    memset(parser, 0, sizeof(*parser));
+}
+
+void openrig_midi_parser_feed(OpenRigMidiParser* parser, const uint8_t* data, size_t length,
+                              OpenRigMidiCallback callback, void* context)
+{
+    for (size_t index = 0; index < length; index++)
+    {
+        uint8_t byte = data[index];
+
+        if (byte >= 0xF8)
+            continue;
+        if (byte >= 0xF0)
+        {
+            // SysEx and system common: their data bytes are skipped, and running status ends.
+            parser->status = 0;
+            parser->count = 0;
+        }
+        else if ((byte & 0x80) != 0)
+        {
+            parser->status = byte;
+            parser->count = 0;
+        }
+        else if (parser->status != 0)
+        {
+            parser->data[parser->count++] = byte;
+            if (parser->count == openrig_midi_data_length(parser->status))
+            {
+                if (callback != NULL)
+                    callback(parser->status, parser->data[0], (parser->count == 2) ? parser->data[1] : 0, context);
+                parser->count = 0;
+            }
+        }
+    }
+}
+
+void openrig_midi_queue_init(OpenRigMidiQueue* queue)
+{
+    memset(queue, 0, sizeof(*queue));
+}
+
+uint8_t openrig_midi_queue_space(const OpenRigMidiQueue* queue)
+{
+    return (uint8_t)(OPENRIG_MIDI_QUEUE_LENGTH - queue->count);
+}
+
+uint8_t openrig_midi_queue_push(OpenRigMidiQueue* queue, uint8_t status, uint8_t data1, uint8_t data2,
+                                uint8_t merge)
+{
+    uint8_t kind = status & 0xF0;
+    uint8_t* entry;
+
+    if ((status < 0x80) || (status >= 0xF0) || (data1 > 127) || (data2 > 127))
+        return 0;
+    if (openrig_midi_data_length(status) == 1)
+        data2 = 0;
+
+    if (queue->count < OPENRIG_MIDI_QUEUE_LENGTH)
+    {
+        entry = queue->message[(queue->head + queue->count) % OPENRIG_MIDI_QUEUE_LENGTH];
+        entry[0] = status;
+        entry[1] = data1;
+        entry[2] = data2;
+        queue->count++;
+        return 1;
+    }
+    if (!merge || ((kind != 0xB0) && (kind != 0xD0) && (kind != 0xE0)))
+        return 0;
+
+    for (uint8_t age = 0; age < queue->count; age++)
+    {
+        entry = queue->message[(queue->head + queue->count - 1 - age) % OPENRIG_MIDI_QUEUE_LENGTH];
+        if ((entry[0] == status) && ((kind != 0xB0) || (entry[1] == data1)))
+        {
+            entry[1] = data1;
+            entry[2] = data2;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+uint8_t openrig_midi_queue_pop_usb(OpenRigMidiQueue* queue, uint8_t packet[4])
+{
+    const uint8_t* entry;
+
+    if (queue->count == 0)
+        return 0;
+    entry = queue->message[queue->head];
+    // Cable 0; the code index number of a channel message is its status kind.
+    packet[0] = (uint8_t)(entry[0] >> 4);
+    packet[1] = entry[0];
+    packet[2] = entry[1];
+    packet[3] = entry[2];
+    queue->head = (uint8_t)((queue->head + 1) % OPENRIG_MIDI_QUEUE_LENGTH);
+    queue->count--;
+    return 1;
+}

@@ -37,6 +37,10 @@ limitations under the License.
 #include "control.h"
 #include "task_priorities.h"
 #include "midi_helper.h"
+#if CONFIG_TONEX_CONTROLLER_OPENRIG_CONTROLLER
+#include "usb_comms.h"
+#include "openrig_buttons.h"
+#endif
 
 #define MIDI_SERIAL_TASK_STACK_SIZE             (3 * 1024)
 #define MIDI_SERIAL_BUFFER_SIZE                 128
@@ -118,7 +122,21 @@ static void __attribute__((unused)) midi_serial_task(void *arg)
         if (rx_length != 0)
         {
             // process data
-            midi_helper_process_incoming_data(midi_serial_buffer, rx_length, midi_serial_channel, 1);
+#if CONFIG_TONEX_CONTROLLER_OPENRIG_CONTROLLER
+            // OpenRig: a stream parser that keeps running status and messages split across
+            // reads, and passes every channel message on (not only program and control changes).
+            if (usb_get_connected_modeller_type() == AMP_MODELLER_OPENRIG_TONEX_ONE)
+            {
+                if (rx_length > 0)
+                {
+                    openrig_buttons_midi_stream(midi_serial_buffer, (size_t)rx_length, midi_serial_channel);
+                }
+            }
+            else
+#endif
+            {
+                midi_helper_process_incoming_data(midi_serial_buffer, rx_length, midi_serial_channel, 1);
+            }
 
 #if CONFIG_TONEX_CONTROLLER_ENABLE_MIDI_THRU
             if (UART_TX_PIN != -1)

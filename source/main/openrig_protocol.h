@@ -245,6 +245,43 @@ size_t openrig_protocol_build_sysex(uint8_t* output, size_t output_size, uint8_t
 size_t openrig_protocol_encode_usb_midi(uint8_t* output, size_t output_size,
                                         const uint8_t* sysex, size_t sysex_length);
 
+// A MIDI 1.0 byte stream, as from a TRS / DIN input: follows running status, ignores realtime
+// bytes wherever they fall, keeps a message split across reads, and skips SysEx and system
+// common messages. Each complete channel message is passed to the callback (data2 is 0 for
+// program change and channel pressure).
+typedef struct
+{
+    uint8_t status;
+    uint8_t data[2];
+    uint8_t count;
+} OpenRigMidiParser;
+
+typedef void (*OpenRigMidiCallback)(uint8_t status, uint8_t data1, uint8_t data2, void* context);
+
+void openrig_midi_parser_init(OpenRigMidiParser* parser);
+void openrig_midi_parser_feed(OpenRigMidiParser* parser, const uint8_t* data, size_t length,
+                              OpenRigMidiCallback callback, void* context);
+
+// Channel messages waiting to go to the pedal as USB-MIDI events, oldest first.
+#define OPENRIG_MIDI_QUEUE_LENGTH            32
+
+typedef struct
+{
+    uint8_t message[OPENRIG_MIDI_QUEUE_LENGTH][3];
+    uint8_t head;
+    uint8_t count;
+} OpenRigMidiQueue;
+
+void openrig_midi_queue_init(OpenRigMidiQueue* queue);
+uint8_t openrig_midi_queue_space(const OpenRigMidiQueue* queue);
+// Returns 0 when the message is not a channel message or doesn't fit. With "merge", a full
+// queue gives the new value to the newest waiting message of the same kind (the same
+// controller for a control change), so a fast pedal sweep still ends on its last value.
+uint8_t openrig_midi_queue_push(OpenRigMidiQueue* queue, uint8_t status, uint8_t data1, uint8_t data2,
+                                uint8_t merge);
+// Takes the oldest message as a USB-MIDI event packet (cable 0); returns 0 when empty.
+uint8_t openrig_midi_queue_pop_usb(OpenRigMidiQueue* queue, uint8_t packet[4]);
+
 #ifdef __cplusplus
 } /*extern "C"*/
 #endif

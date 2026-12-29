@@ -20,6 +20,7 @@ limitations under the License.
 #include <string.h>
 
 #include "openrig_catalog.h"
+#include "openrig_protocol.h"
 #include "openrig_settings.h"
 #include "openrig_usb.h"
 
@@ -64,6 +65,8 @@ typedef struct
 
 static OpenRigButtonSettings settings;
 static OpenRigFootswitches footswitch;
+// TRS MIDI input: keeps running status and a message split across reads.
+static OpenRigMidiParser midi_parser;
 static volatile uint8_t last_button = OPENRIG_BUTTON_NONE;
 static volatile uint32_t last_count;
 static volatile uint32_t looper_screen_requests;
@@ -303,6 +306,34 @@ uint8_t openrig_buttons_program(uint8_t program)
     }
     openrig_button_run(button);
     return 1;
+}
+
+void openrig_buttons_midi_message(uint8_t status, uint8_t data1, uint8_t data2)
+{
+    uint8_t kind = status & 0xF0;
+
+    if ((kind == 0xC0) && openrig_buttons_program(data1))
+        return;
+    if ((kind == 0xB0) && (data1 == settings.tap_cc))
+    {
+        // Counted here so the tempo shows on screen; the release is not needed, the tap sends
+        // its own.
+        if (data2 >= 64)
+            openrig_usb_tap_tempo(settings.tap_cc);
+        return;
+    }
+    (void)openrig_usb_forward_midi(status, data1, data2);
+}
+
+static void openrig_buttons_midi_stream_message(uint8_t status, uint8_t data1, uint8_t data2, void* context)
+{
+    if ((status & 0x0F) == *(const uint8_t*)context)
+        openrig_buttons_midi_message(status, data1, data2);
+}
+
+void openrig_buttons_midi_stream(const uint8_t* data, size_t length, uint8_t channel)
+{
+    openrig_midi_parser_feed(&midi_parser, data, length, openrig_buttons_midi_stream_message, &channel);
 }
 
 uint8_t openrig_button_last(uint32_t* count)

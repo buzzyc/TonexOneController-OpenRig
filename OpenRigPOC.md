@@ -2,7 +2,7 @@
 
 OpenRig ToneX One **controller-role** firmware for the Waveshare ESP32-S3 4.3B
 board in the DIY Pirate/Polar Max V1 enclosure, based on Builty commit `0a9a0fe`
-(V2.5.0.2). Controller v0.4.2 uses a flat layout in the style of Evo609's
+(V2.5.0.2). Controller v0.4.3 uses a flat layout in the style of Evo609's
 [ToneX Stage Controller](https://github.com/Evo609/ToneX-Stage-Controller): Montserrat
 Bold text (SIL OFL 1.1) on flat tiles and a tab bar along the bottom with STAGE,
 PRESETS, BLOCKS, LOOPER and PEDAL, then a padlock that locks the touch screen.
@@ -109,7 +109,20 @@ task, and host-tested.
 Program changes 1–16 (0–15 on the wire) from Bluetooth MIDI (for example an M-Vave
 Chocolate on Builty's BLE client), TRS MIDI IN or USB MIDI, on Builty's MIDI channel,
 run the PC1–PC16 actions. By default each loads the preset with the same number.
-Program changes above 16 do nothing.
+
+Every other channel message on that channel goes to the pedal unchanged as a USB-MIDI
+event, for the OpenRig app's MIDI map: control changes, notes, pitch bend, pressure,
+program changes 17–128 and program changes mapped to None. The one exception is the
+tap tempo CC (value 64 or more), which runs Tap tempo so the BPM is counted. TRS MIDI
+IN uses a stream parser (`openrig_midi_parser_*`): running status, realtime bytes
+anywhere, and messages split across UART reads. Clock, active sensing, SysEx and
+system common messages are dropped. Bluetooth and USB MIDI keep Builty's parser, which
+only knows program and control changes. Forwarded messages wait in a 32-entry queue
+(`openrig_midi_queue_*`) that the USB task sends in order. When it is full, a control
+change, pressure or pitch bend replaces the newest waiting one of its kind, so a fast
+sweep ends on its last value, and other messages are dropped. More shows
+**MIDI in N** and any dropped count. TRS MIDI needs *Wired Midi* on in Builty's web
+config.
 
 Actions: Previous / Next preset (filled slots), Tuner, Bypass (parameter 19, 127 /
 64), Tap tempo, Looper tap (record / play / overdub the selected loop), Looper stop
@@ -132,7 +145,8 @@ dump; `TEMPO 0x4F` has no read), so Stage shows the BPM counted from this
 controller's own taps with the pedal's rule (fw `tempo.h`: last 5 taps, a gap over
 2 s starts again, gaps between 150 ms and 2 s count, rounded average, 40–240 BPM).
 The line appears after the first tap; its dot blinks on the beat from the last tap.
-It doesn't see tempo set in the app or by other MIDI gear.
+It counts the tap CC arriving on the MIDI input too, but doesn't see tempo set in the
+app or by MIDI gear connected to the pedal itself.
 
 With ToneX Switch on AUTO, the ToneX One's own footswitch is also put in the mode
 that goes with the view (OpenRig parameter 26), once per view change and only if it
@@ -176,6 +190,7 @@ therefore sends only:
 | Tone bar slider, Pedal fill or tile, Bypass or Knob lock action | `SET_PARAM` |
 | Editor fill tile | `BLOCK_SET_PARAM` |
 | Tap tempo action | USB-MIDI control change (CC 80 by default, channel 1): 127, then 0 |
+| MIDI input on the controller's channel, other than PC 1–16 and the tap CC | The same channel message as a USB-MIDI event |
 | Tuner on/off | `SET_PARAM 30` and `SUBSCRIBE` |
 | TUNER MUTE in the tuner | `SET_PARAM 32` (0 / 127) |
 | Opening Looper, if features bit 0 (LOOPER) is set | `SUBSCRIBE` with the looper stream (bit 2) and `LOOPER` 6 (request state) |
@@ -199,8 +214,9 @@ pedal pushes `BLOCKS` after every preset load but never pushes `CHAIN`). A `CHAI
 reply never causes a send. Until routing for the new preset arrives (at most 500 ms)
 Stage and Blocks show "Loading", so the flattened layout doesn't flash; without a
 reply they fall back to the `BLOCKS` order. While an OpenRig pedal is connected,
-MIDI program changes 1–16 run the Buttons page; other requests queued by the Builty
-control task, Wi-Fi config, or MIDI input are discarded. It never sends `PING`,
+MIDI program changes 1–16 run the Buttons page and other MIDI input goes to the
+pedal's MIDI map; requests queued by the Builty control task or Wi-Fi config are
+discarded. It never sends `PING`,
 editor role 1, or any private command.
 
 ## Power warning
@@ -216,7 +232,7 @@ avoids a Windows command-length failure). Host tests:
 ```text
 gcc -std=c11 -Wall -Wextra -Werror -Isource/main -o session_test tests/openrig_session_test.c source/main/openrig_session.c source/main/openrig_protocol.c
 gcc -std=c11 -Wall -Wextra -Werror -Isource/main -o protocol_test tests/openrig_protocol_test.c source/main/openrig_protocol.c source/main/openrig_catalog.c
-gcc -std=c11 -Wall -Wextra -Werror -Itests/host -Isource/main -o buttons_test tests/openrig_buttons_test.c source/main/openrig_buttons.c source/main/openrig_catalog.c
+gcc -std=c11 -Wall -Wextra -Werror -Itests/host -Isource/main -o buttons_test tests/openrig_buttons_test.c source/main/openrig_buttons.c source/main/openrig_catalog.c source/main/openrig_protocol.c
 ```
 
 Each flashed application is archived under
@@ -282,7 +298,11 @@ With the ToneX One connected (9 V on the Polar only):
 13. Chocolate: pair it through Builty's Bluetooth MIDI settings, press each button,
     and check the matching PC cell flashes and its action runs. Map one PC to an
     effect toggle and confirm.
-14. Looper: record, play, mute and restart a loop with the loop button, the ToneX
+14. TRS MIDI: with *Wired Midi* on, send PC 1–16 (Buttons page actions run), then a
+    CC mapped in the OpenRig app (for example CC 1 to a block's bypass): the block
+    changes on the pedal and on Stage, and **MIDI in** on More counts up. Send CC 80
+    at 127 (tap tempo): Stage shows the BPM. A CC on another channel does nothing.
+15. Looper: record, play, mute and restart a loop with the loop button, the ToneX
     One's switch (Looper mode) and FS1 / FS2 (next loop, stop all). Hold CLR, then
     CLEAR ALL. With the tuner open, a footswitch press only closes it.
     Map FS1 hold to *Looper screen*: from Stage, holding FS1 opens Looper (the ToneX
@@ -290,10 +310,10 @@ With the ToneX One connected (9 V on the Polar only):
     Map FS1+FS2 press to *Stage screen*: from Blocks with a block editor open, press
     both switches together; Stage shows and neither switch's own action runs.
     Single FS1 / FS2 presses still work as mapped.
-15. MANUAL: set ToneX Switch to MANUAL, change the pedal's switch mode in the OpenRig
+16. MANUAL: set ToneX Switch to MANUAL, change the pedal's switch mode in the OpenRig
     app, then change views: the mode no longer changes. Set AUTO again and the mode
     follows the view.
-16. With all views idle, verify no traffic-related LED flicker or preset snapback.
+17. With all views idle, verify no traffic-related LED flicker or preset snapback.
 
 ## Rollback to stock Builty
 

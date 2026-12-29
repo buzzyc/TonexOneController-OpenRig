@@ -66,6 +66,10 @@ typedef struct
     uint8_t tap_bpm;
     uint32_t tap_count;
     uint32_t tap_time_ms;
+    // Channel messages from MIDI input queued for the pedal, and those dropped because the
+    // queue was full.
+    uint32_t midi_forward_count;
+    uint32_t midi_drop_count;
 } OpenRigStatus;
 
 void openrig_usb_init(class_driver_t* driver_obj, uint16_t vendor_id, uint16_t product_id,
@@ -84,6 +88,9 @@ void openrig_usb_toggle_parameter(uint8_t parameter, uint8_t on_value, uint8_t o
 // Queues a control change on MIDI channel 1 for the pedal's own MIDI map (it is not part of the
 // SysEx protocol, so the pedal acts on it only when the user has mapped it).
 void openrig_usb_send_cc(uint8_t controller, uint8_t value);
+// Queues a channel message from MIDI input for the pedal's own MIDI map, unchanged (its channel
+// included). Returns 0 when no pedal session is ready or the queue is full.
+uint8_t openrig_usb_forward_midi(uint8_t status, uint8_t data1, uint8_t data2);
 // A tap tempo press: the control change at 127 then 0, as a momentary switch mapped to Tap Tempo
 // sends, and the tap counted for the tempo shown on screen.
 void openrig_usb_tap_tempo(uint8_t controller);

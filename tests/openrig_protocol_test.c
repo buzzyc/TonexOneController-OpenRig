@@ -389,6 +389,82 @@ static void test_find_category_block(void)
     assert(openrig_protocol_find_category_block(block, order, 0) == OPENRIG_BLOCK_COUNT);
 }
 
+typedef struct
+{
+    uint8_t message[8][3];
+    size_t count;
+} MidiCapture;
+
+static void capture_midi(uint8_t status, uint8_t data1, uint8_t data2, void* context)
+{
+    MidiCapture* capture = (MidiCapture*)context;
+
+    assert(capture->count < 8);
+    capture->message[capture->count][0] = status;
+    capture->message[capture->count][1] = data1;
+    capture->message[capture->count][2] = data2;
+    capture->count++;
+}
+
+static void test_midi_parser(void)
+{
+    /* Active sensing, a control change split across reads with a clock byte inside it, running
+       status for control and program changes, SysEx with its data skipped, pitch bend, and a
+       note off whose status arrives in one read and data in the next. */
+    static const uint8_t first[] = { 0xFE, 0xB2, 0x07 };
+    static const uint8_t second[] = { 0x64, 0xF8, 0x0B, 0x7F, 0xC2, 0x05, 0x06, 0xF0, 0x01, 0xF7,
+                                      0x02, 0xE0, 0x00, 0x40, 0x80 };
+    static const uint8_t third[] = { 0x3C, 0x00 };
+    static const uint8_t expected[6][3] = { { 0xB2, 7, 100 }, { 0xB2, 11, 127 }, { 0xC2, 5, 0 },
+                                            { 0xC2, 6, 0 }, { 0xE0, 0, 64 }, { 0x80, 60, 0 } };
+    OpenRigMidiParser parser;
+    MidiCapture capture;
+
+    memset(&capture, 0, sizeof(capture));
+    openrig_midi_parser_init(&parser);
+    openrig_midi_parser_feed(&parser, first, sizeof(first), capture_midi, &capture);
+    assert(capture.count == 0);
+    openrig_midi_parser_feed(&parser, second, sizeof(second), capture_midi, &capture);
+    openrig_midi_parser_feed(&parser, third, sizeof(third), capture_midi, &capture);
+    assert(capture.count == 6);
+    assert(memcmp(capture.message, expected, sizeof(expected)) == 0);
+}
+
+static void test_midi_queue(void)
+{
+    OpenRigMidiQueue queue;
+    uint8_t packet[4];
+    static const uint8_t note[4] = { 0x09, 0x90, 60, 100 };
+    static const uint8_t program[4] = { 0x0C, 0xC0, 5, 0 };
+
+    openrig_midi_queue_init(&queue);
+    assert(openrig_midi_queue_push(&queue, 0x90, 60, 100, 0));
+    assert(openrig_midi_queue_push(&queue, 0xC0, 5, 99, 0));
+    assert(!openrig_midi_queue_push(&queue, 0xF8, 0, 0, 0));
+    assert(!openrig_midi_queue_push(&queue, 0x7F, 0, 0, 0));
+    assert(!openrig_midi_queue_push(&queue, 0xB0, 128, 0, 0));
+    for (uint8_t value = 0; value < (OPENRIG_MIDI_QUEUE_LENGTH - 2); value++)
+        assert(openrig_midi_queue_push(&queue, 0xB0, 1, value, 1));
+    assert(openrig_midi_queue_space(&queue) == 0);
+
+    /* Full: a sweep keeps its final value; nothing else fits. */
+    assert(!openrig_midi_queue_push(&queue, 0xB0, 1, 127, 0));
+    assert(openrig_midi_queue_push(&queue, 0xB0, 1, 127, 1));
+    assert(!openrig_midi_queue_push(&queue, 0xB0, 2, 5, 1));
+    assert(!openrig_midi_queue_push(&queue, 0x90, 61, 1, 1));
+
+    assert(openrig_midi_queue_pop_usb(&queue, packet) && (memcmp(packet, note, 4) == 0));
+    assert(openrig_midi_queue_pop_usb(&queue, packet) && (memcmp(packet, program, 4) == 0));
+    for (uint8_t value = 0; value < (OPENRIG_MIDI_QUEUE_LENGTH - 2); value++)
+    {
+        assert(openrig_midi_queue_pop_usb(&queue, packet));
+        assert((packet[0] == 0x0B) && (packet[1] == 0xB0) && (packet[2] == 1));
+        assert(packet[3] == ((value == (OPENRIG_MIDI_QUEUE_LENGTH - 3)) ? 127 : value));
+    }
+    assert(!openrig_midi_queue_pop_usb(&queue, packet));
+    assert(openrig_midi_queue_space(&queue) == OPENRIG_MIDI_QUEUE_LENGTH);
+}
+
 int main(void)
 {
     test_frame_and_reassembly();
@@ -400,6 +476,8 @@ int main(void)
     test_catalog_labels();
     test_looper_state();
     test_find_category_block();
+    test_midi_parser();
+    test_midi_queue();
     puts("openrig_protocol_test: ok");
     return 0;
 }

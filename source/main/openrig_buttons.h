@@ -96,6 +96,13 @@ void openrig_button_run(uint8_t button);
 void openrig_button_mark(uint8_t button);
 // A program change from a MIDI controller. Returns 0 when nothing is mapped for it.
 uint8_t openrig_buttons_program(uint8_t program);
+// A channel message from MIDI input on the controller's MIDI channel. Program changes 1..16
+// run the Buttons page; the tap tempo CC (value 64 or more) works like the Tap tempo action;
+// everything else, including program changes mapped to None, goes to the pedal unchanged for
+// its own MIDI map.
+void openrig_buttons_midi_message(uint8_t status, uint8_t data1, uint8_t data2);
+// Raw bytes from the TRS MIDI input; messages on other channels (0-based) are ignored.
+void openrig_buttons_midi_stream(const uint8_t* data, size_t length, uint8_t channel);
 
 // The button used last, or OPENRIG_BUTTON_NONE; "count" changes with every use.
 uint8_t openrig_button_last(uint32_t* count);

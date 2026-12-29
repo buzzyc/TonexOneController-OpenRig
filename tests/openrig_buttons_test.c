@@ -54,6 +54,11 @@ void openrig_usb_tap_tempo(uint8_t controller) { record("tap%u;", controller, 0,
 void openrig_usb_toggle_category(uint8_t category) { record("category%u;", category, 0, 0); }
 void openrig_usb_looper(uint8_t op, uint8_t loop, uint8_t value) { record("looper%u/%u/%u;", op, loop, value); }
 void openrig_usb_looper_select_next(void) { record("next_loop;", 0, 0, 0); }
+uint8_t openrig_usb_forward_midi(uint8_t status, uint8_t data1, uint8_t data2)
+{
+    record("fwd%02X/%u/%u;", status, data1, data2);
+    return 1;
+}
 uint8_t openrig_settings_footswitch_layout(void) { return footswitch_layout; }
 
 size_t openrig_settings_load_blob(const char* key, void* data, size_t length)
@@ -323,6 +328,30 @@ static void test_footswitches(void)
     openrig_buttons_reset();
 }
 
+static void test_midi_input(void)
+{
+    // Channel 1: a program change, a control change split across reads with a clock byte inside
+    // it, running status, a note, a message on channel 2, the tap tempo CC press and release,
+    // program 17, a program mapped to None, and a SysEx message followed by stray data bytes.
+    static const uint8_t first[] = { 0xC0, 0x01, 0xB0, 0x07 };
+    static const uint8_t second[] = { 0xF8, 0x64, 0x0B, 0x20, 0x90, 0x3C, 0x7F, 0xB1, 0x07, 0x10,
+                                      0xB0, 0x50, 0x7F, 0x50, 0x00, 0xC0, 0x10, 0xC0, 0x03,
+                                      0xF0, 0x7D, 0x01, 0xF7, 0x05, 0x06 };
+    static const uint8_t channel2[] = { 0xB1, 0x07, 0x10, 0xB0, 0x07, 0x10 };
+
+    openrig_buttons_reset();
+    tuner_on = 0;
+    openrig_button_set_action(OPENRIG_BUTTON_PROGRAM + 3, OPENRIG_ACTION_NONE);
+    reset_calls();
+    openrig_buttons_midi_stream(first, sizeof(first), 0);
+    openrig_buttons_midi_stream(second, sizeof(second), 0);
+    assert(strcmp(calls, "select1;fwdB0/7/100;fwdB0/11/32;fwd90/60/127;tap80;fwdC0/16/0;fwdC0/3/0;") == 0);
+
+    reset_calls();
+    openrig_buttons_midi_stream(channel2, sizeof(channel2), 1);
+    assert(strcmp(calls, "fwdB1/7/16;") == 0);
+}
+
 int main(void)
 {
     test_defaults();
@@ -332,6 +361,7 @@ int main(void)
     test_saved_settings();
     test_version1_settings();
     test_footswitches();
+    test_midi_input();
     printf("openrig_buttons_test: ok\n");
     return 0;
 }

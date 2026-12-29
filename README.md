@@ -11,7 +11,7 @@ keeps Builty's board support, display, touch, footswitch, USB host and build
 infrastructure. The IK ToneX protocol layer is replaced with a dedicated OpenRig
 controller-role client.
 
-> **Status: early testing (v0.4.2).** Tested on one Polar Max V1 with a ToneX One
+> **Status: early testing (v0.4.3).** Tested on one Polar Max V1 with a ToneX One
 > running OpenRig. Keep the stock Builty
 > image available for [rollback](#rollback-to-stock-builty).
 
@@ -59,6 +59,10 @@ controller-role client.
   of an effect family on
   or off (for example *Delay on/off*), or load a preset. The hold time is 1–3 s. The
   cell of the last button used flashes, so you can check a mapping by pressing it.
+- **Wired MIDI in:** TRS MIDI IN takes every channel message. Program changes 1–16 run
+  the Buttons page. Control changes, notes, other program changes and the rest go
+  straight to the ToneX One, where the OpenRig app's MIDI map decides what they do.
+  See [Wired MIDI](#wired-midi).
 - **16-slot preset list:** tap a filled preset to load it. Hold one to make it the
   ToneX One's A/B preset A or B; A and B chips show the current pair.
 - **Looper page:** OpenRig's three loops with their state, length and level, and the
@@ -83,8 +87,8 @@ controller-role client.
   The only repeating message is a subscription keep-alive every 1.5 s while the tuner
   or the Looper page is open.
 - **Public protocol only:** controller role 0, as documented by OpenRig. It doesn't
-  impersonate the editor or send private commands. Tap tempo is sent as a plain MIDI
-  control change for the pedal's own MIDI mapping.
+  impersonate the editor or send private commands. Tap tempo and MIDI input are sent
+  as plain MIDI messages for the pedal's own MIDI mapping.
 
 ## Screenshots
 
@@ -143,12 +147,14 @@ FS1 and FS2 do what the Buttons page says (PEDAL → BUTTONS). The defaults are:
   loops, on press. Their hold actions still work.
 - While the tuner is open, any footswitch or mapped program change only closes it.
 
-### MIDI program changes (M-Vave Chocolate)
+### Bluetooth and USB MIDI (M-Vave Chocolate)
 
-Program changes 1–16 (0–15 on the wire) from Bluetooth MIDI, TRS MIDI IN or USB MIDI,
-on the MIDI channel set in Builty's settings, run the actions on the Buttons page. By
-default each loads the preset with the same number. A Chocolate connects through
-Builty's existing Bluetooth MIDI client, as with stock firmware.
+Program changes 1–16 from Bluetooth or USB MIDI, on Builty's MIDI channel, run the
+Buttons page, as they do from TRS. Their control changes and other program changes go
+to the pedal, as described in [Wired MIDI](#wired-midi). These inputs use Builty's
+parser, so only program and control changes are passed on, and Bluetooth control
+changes follow Builty's *Midi CC on BT* setting. A Chocolate connects through Builty's
+Bluetooth MIDI client, as with stock firmware.
 
 ### Actions
 
@@ -183,9 +189,10 @@ CC number can be changed on More.
   the block editor, because the pedal reports the changed block.
 - Stage shows a tempo line once you tap, for example **● 120 BPM**, with the dot
   blinking on the beat. OpenRig doesn't report its BPM to controllers, so this is
-  counted from this controller's own taps, by the same rule the pedal uses. It
-  doesn't see a tempo typed or tapped in the OpenRig app or from other MIDI gear, and
-  it shows even when the CC isn't mapped.
+  counted from this controller's own taps (footswitch, button or the tap CC on its
+  MIDI input), by the same rule the pedal uses. It doesn't see a tempo typed or tapped
+  in the OpenRig app or on other MIDI gear connected to the pedal, and it shows even
+  when the CC isn't mapped.
 
 ### Touch
 
@@ -214,6 +221,70 @@ Block parameters are shown as 0–100%, matching the OpenRig app; the pedal itse
 uses a 0–127 range. Changes are saved by the pedal's own autosave. The Buttons
 mapping, hold time, tap CC, Stage style and ToneX switch setting are saved on the
 controller.
+
+## Wired MIDI
+
+The Polar's TRS MIDI IN works fully with OpenRig. Program changes 1–16 run the
+Buttons page. Control changes, notes and everything else go to the ToneX One, where
+the OpenRig app's MIDI map decides what they do. You can use any MIDI controller with
+a TRS (or DIN-to-TRS) output.
+
+### Set it up
+
+1. **Connect** your MIDI controller's output to the Polar's TRS MIDI IN.
+2. **Turn on Wired Midi** in Builty's web config:
+   1. Power up the Polar. Within 60 s, join the Wi-Fi network `TonexConfig`
+      (password `12345678`) from a phone or computer.
+   2. Open `http://tonex.local` in a browser.
+   3. In the **Midi** section, turn on **Wired Midi**, choose the **Midi Channel** your
+      controller sends on, and press **Save and Reboot**.
+
+   The setting is kept when you update with `TonexController.bin`. A full image resets
+   it to on, channel 1.
+3. **Map the Buttons page** for program changes 1–16, if you want something other than
+   the default (each loads the preset with the same number).
+4. **Map everything else in the OpenRig app.** In its MIDI settings, map each CC, note
+   or program change above 16 to what it should do, on the same channel as your
+   controller (or Any). For example, map CC 1 to a block's bypass or CC 7 to a
+   parameter. OpenRig has no built-in CC map, so an unmapped message does nothing.
+5. **Check it** on Pedal → More. **MIDI in N** counts the messages passed to the
+   pedal. Program changes that run the Buttons page aren't counted.
+
+### What each message does
+
+The controller listens only on its MIDI channel. While an OpenRig pedal is connected:
+
+| Message | What happens |
+|---|---|
+| Program change 1–16 (0–15 on the wire) | Runs the action mapped on the Buttons page |
+| Program change mapped to **None** on the Buttons page | Goes to the pedal |
+| Program change 17–128 | Goes to the pedal |
+| The tap tempo CC (80 by default, set on More), value 64 or more | Runs Tap tempo, so the BPM shows on Stage. Map that CC to **Tap Tempo** in the OpenRig app (channel 1 or Any) |
+| Any other control change | Goes to the pedal |
+| Note on / off, pitch bend, pressure | Go to the pedal |
+| Clock, active sensing, SysEx | Ignored |
+| Anything on another channel | Ignored |
+
+What goes to the pedal is passed on unchanged, channel included, as a USB-MIDI
+message. The input copes with running status and with messages split across reads,
+as fast expression-pedal sweeps often send them. Messages wait in a 32-message
+queue. If a sweep fills it, a control change keeps its newest value, so the pedal
+always ends on the last position. More then also shows how many were dropped.
+
+Nothing is sent while the ToneX One isn't connected. Program changes still run
+Builty's stock handling then.
+
+### Troubleshooting
+
+- **Nothing works, not even program changes:** Wired Midi is off, the Midi Channel
+  doesn't match your controller, or the cable is wrong. TRS MIDI comes in two wiring
+  types (A and B), so try the other adapter if your controller offers both.
+- **Program changes work, MIDI in counts up, but the pedal does nothing:** the message
+  isn't mapped in the OpenRig app, or it's mapped on a different channel.
+- **MIDI in stays at 0 for CCs:** check that the controller sends on the channel set in
+  the web config.
+- **The web config page doesn't open:** the Wi-Fi network is only up for the first 60 s
+  after power-up. Power-cycle the Polar and join it again.
 
 ## Install
 
@@ -301,7 +372,7 @@ hardware. From the repository root:
 ```text
 gcc -std=c11 -Wall -Wextra -Werror -Isource/main -o protocol_test tests/openrig_protocol_test.c source/main/openrig_protocol.c source/main/openrig_catalog.c
 gcc -std=c11 -Wall -Wextra -Werror -Isource/main -o session_test tests/openrig_session_test.c source/main/openrig_session.c source/main/openrig_protocol.c
-gcc -std=c11 -Wall -Wextra -Werror -Itests/host -Isource/main -o buttons_test tests/openrig_buttons_test.c source/main/openrig_buttons.c source/main/openrig_catalog.c
+gcc -std=c11 -Wall -Wextra -Werror -Itests/host -Isource/main -o buttons_test tests/openrig_buttons_test.c source/main/openrig_buttons.c source/main/openrig_catalog.c source/main/openrig_protocol.c
 ./protocol_test && ./session_test && ./buttons_test
 ```
 
@@ -337,12 +408,12 @@ python3 tools/gen_openrig_display_font.py
 
 | Module | Role |
 |---|---|
-| `openrig_protocol.c/.h` | SysEx framing (`F0 7D 4E 32 … F7`), reassembly and state parsing |
+| `openrig_protocol.c/.h` | SysEx framing (`F0 7D 4E 32 … F7`), reassembly and state parsing, plus the MIDI input parser and the queue of MIDI messages for the pedal |
 | `openrig_session.c/.h` | HELLO, subscribe, reconnect and rate-limited parameter queue |
 | `openrig_usb.c/.h` | USB host glue and thread-safe status snapshots for the UI |
 | `openrig_catalog.c/.h` | Model and parameter labels from OpenRig's public `sysex-catalog.json`, generated by `tools/gen_openrig_catalog.py` |
 | `openrig_ui.c/.h` | LVGL 8.3 views: Stage, Presets, Blocks, Looper, Pedal, More, Buttons, block editor and tuner |
-| `openrig_buttons.c/.h` | What FS1, FS2, FS1+FS2 and program changes 1–16 do (the Buttons page), saved in NVS, and the footswitch press / hold / combination logic |
+| `openrig_buttons.c/.h` | What FS1, FS2, FS1+FS2 and program changes 1–16 do (the Buttons page), saved in NVS, the footswitch press / hold / combination logic, and where MIDI input goes |
 | `openrig_settings.c/.h` | Controller settings kept in NVS (Stage style, ToneX Switch AUTO/MANUAL, the Buttons mapping) and the active footswitch layout |
 | `openrig_icons.*` | Generated category icons (A8 alpha, recoloured at runtime) |
 | `openrig_bold_font.c` | Montserrat Bold in the sizes the UI uses, generated by `tools/gen_openrig_display_font.py` from `tools/fonts/` |
@@ -355,8 +426,8 @@ Only documented controller-role messages are used:
   and `LOOPER`.
 - **Parsed:** `HELLO_REPLY`, `PRESETS`, `PARAMS`, `BLOCKS`, `BLOCK`, `CHAIN`,
   `PRESET`, `PARAM`, `TUNER`, `LOOPER_STATE` and `ERROR`.
-- **Tap tempo** is the one exception: a standard USB-MIDI control change, which the
-  pedal routes through the user's own MIDI mappings.
+- **Tap tempo and MIDI input** are the exception: standard USB-MIDI channel messages,
+  which the pedal routes through the user's own MIDI mappings.
 
 Slider updates are coalesced and rate-limited per control, and the final value is
 always sent. The pedal pushes `BLOCKS` after every preset load but never pushes
@@ -402,15 +473,17 @@ validation checklist.
 - **Pedalboard outline** appears only while the pedal reports Pedalboard mode and its
   focused block (parameters 26 and 35). **A/B chips** need parameters 27 and 28.
 - **MIDI and Wi-Fi:** while an OpenRig pedal is connected, program changes 1–16 run
-  the Buttons page. Other MIDI messages and Wi-Fi control requests from Builty's
-  control layer are ignored.
+  the Buttons page and other MIDI messages go to the pedal's MIDI map (Bluetooth and
+  USB MIDI: program and control changes only). Control changes don't run Buttons page
+  actions, except the tap tempo CC. Wi-Fi control requests from Builty's control
+  layer are ignored.
 - **Amp images:** a generic amp icon is shown; there are no amp photos.
 - **Board support:** only the Pirate43B / Polar Max V1 target is built and tested.
 
 ## Roadmap ideas
 
 - Paged presets for OpenRig's 150 slots
-- MIDI CC mapping to OpenRig actions
+- MIDI CC mapping to the Buttons page actions (CCs now go to the pedal's own MIDI map)
 - Optional diagnostics page (heap, reset reason)
 
 ## Credits and license

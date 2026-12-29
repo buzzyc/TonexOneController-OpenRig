@@ -53,7 +53,7 @@ LV_FONT_DECLARE(openrig_bold_22);
 LV_FONT_DECLARE(openrig_bold_18);
 LV_FONT_DECLARE(openrig_bold_16);
 
-#define OPENRIG_UI_VERSION          "0.4.2"
+#define OPENRIG_UI_VERSION          "0.4.3"
 #define OPENRIG_UI_REFRESH_MS       40
 #define OPENRIG_UI_COLOR_BG         0x000000
 #define OPENRIG_UI_COLOR_TILE       0x24201D
@@ -3120,7 +3120,8 @@ static void openrig_ui_create_more(lv_obj_t* screen)
 static void openrig_ui_refresh_more(const OpenRigStatus* status, uint8_t ready)
 {
     static const char* const hello_name[] = { "not started", "waiting", "ok", "no reply", "incompatible" };
-    char text[160];
+    char text[200];
+    char midi_drop[24] = "";
 
     if (current_view != OPENRIG_VIEW_MORE)
         return;
@@ -3130,14 +3131,17 @@ static void openrig_ui_refresh_more(const OpenRigStatus* status, uint8_t ready)
     snprintf(text, sizeof(text), "CC %u", (unsigned)openrig_buttons_tap_cc());
     openrig_ui_set_text_if_changed(more_tap_value, text);
 
-    snprintf(text, sizeof(text), "USB %s  |  HELLO %s  |  FW %u.%u.%u  |  TX %lu  RX %lu  ERR %lu  |  Controller %s",
+    if (status->midi_drop_count != 0)
+        snprintf(midi_drop, sizeof(midi_drop), " (%lu dropped)", (unsigned long)status->midi_drop_count);
+    snprintf(text, sizeof(text), "USB %s  |  HELLO %s  |  FW %u.%u.%u  |  TX %lu  RX %lu  ERR %lu  |  MIDI in %lu%s  |  "
+             "Controller %s",
              status->connected ? "connected" : "waiting",
              (status->hello_status < (sizeof(hello_name) / sizeof(hello_name[0]))) ?
              hello_name[status->hello_status] : "?",
              ready ? status->firmware_major : 0, ready ? status->firmware_minor : 0,
              ready ? status->firmware_patch : 0, (unsigned long)status->sent_count,
              (unsigned long)status->received_count, (unsigned long)status->transport_error_count,
-             OPENRIG_UI_VERSION);
+             (unsigned long)status->midi_forward_count, midi_drop, OPENRIG_UI_VERSION);
     openrig_ui_set_text_if_changed(more_diag_label, text);
 }
 
