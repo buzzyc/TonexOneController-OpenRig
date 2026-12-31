@@ -118,7 +118,8 @@ uint32_t openrig_buttons_stage_screen_requests(void);
 //   action once the switch has been held for it (1 to 3 s).
 // - FS1 and FS2 down together run the FS1+FS2 actions in the same way, if the first switch
 //   has not run anything yet. While an FS1+FS2 action is mapped a single press waits 80 ms
-//   for the other switch, instead of 30 ms.
+//   for the other switch, instead of 30 ms; a tap released sooner still runs, on release.
+// - A switch must be up for 50 ms before its next press counts (contact chatter).
 // On the Looper page the presses select the next loop (FS1) and stop all loops (FS2) at once,
 // for timing; holds stay as mapped. While the tuner is open a press only closes it.
 void openrig_buttons_footswitch_poll(uint8_t fs1_down, uint8_t fs2_down, uint32_t now_ms);

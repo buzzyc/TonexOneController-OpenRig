@@ -11,7 +11,7 @@ keeps Builty's board support, display, touch, footswitch, USB host and build
 infrastructure. The IK ToneX protocol layer is replaced with a dedicated OpenRig
 controller-role client.
 
-> **Status: early testing (v0.4.3).** Tested on one Polar Max V1 with a ToneX One
+> **Status: early testing (v0.4.4).** Tested on one Polar Max V1 with a ToneX One
 > running OpenRig. Keep the stock Builty
 > image available for [rollback](#rollback-to-stock-builty).
 
@@ -142,7 +142,10 @@ FS1 and FS2 do what the Buttons page says (PEDAL → BUTTONS). The defaults are:
   action acts on release, or runs the hold action once held for the hold time.
 - FS1+FS2 works the same way when both switches go down together, before the first
   one has done anything. While an FS1+FS2 action is mapped, a single press waits
-  80 ms (instead of 30 ms) for the other switch before it acts.
+  80 ms (instead of 30 ms) for the other switch before it acts. A quicker tap still
+  counts and acts on release.
+- After a release, a switch must stay up for 50 ms before its next press counts, so
+  contact chatter isn't taken as a second press.
 - On the Looper page, FS1 selects the next loop (1, 2, 3, all) and FS2 stops all
   loops, on press. Their hold actions still work.
 - While the tuner is open, any footswitch or mapped program change only closes it.

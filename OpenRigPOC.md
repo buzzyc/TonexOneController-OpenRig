@@ -2,7 +2,7 @@
 
 OpenRig ToneX One **controller-role** firmware for the Waveshare ESP32-S3 4.3B
 board in the DIY Pirate/Polar Max V1 enclosure, based on Builty commit `0a9a0fe`
-(V2.5.0.2). Controller v0.4.3 uses a flat layout in the style of Evo609's
+(V2.5.0.2). Controller v0.4.4 uses a flat layout in the style of Evo609's
 [ToneX Stage Controller](https://github.com/Evo609/ToneX-Stage-Controller): Montserrat
 Bold text (SIL OFL 1.1) on flat tiles and a tab bar along the bottom with STAGE,
 PRESETS, BLOCKS, LOOPER and PEDAL, then a padlock that locks the touch screen.
@@ -98,7 +98,8 @@ task, and host-tested.
 
 | Case | Behaviour |
 |---|---|
-| No hold action | The press action runs once the switch has been down ~30 ms (80 ms while an FS1+FS2 action is mapped) |
+| No hold action | The press action runs once the switch has been down ~30 ms (80 ms while an FS1+FS2 action is mapped), or on release if it is let go sooner |
+| Release | The switch must stay up 50 ms before its next press counts (contact chatter) |
 | With a hold action | The press action runs on release; the hold action runs once at the hold time instead |
 | Looper view | FS1 = next loop (1, 2, 3, all), FS2 = stop all, on press; hold actions still run |
 | Tuner open | Any footswitch or mapped program change only closes the tuner |

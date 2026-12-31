@@ -34,6 +34,9 @@ limitations under the License.
 #define OPENRIG_PARAM_KNOB_LOCK         44
 #define OPENRIG_PRESS_MIN_MS            30
 #define OPENRIG_BOTH_WINDOW_MS          80
+// A switch must be up this long before a new press of it counts, so contact chatter after a
+// release isn't taken as another press.
+#define OPENRIG_REARM_MS                50
 
 enum OpenRigFootswitchState
 {
@@ -60,7 +63,9 @@ typedef struct
     uint8_t press_done;
     uint8_t hold_done;
     uint8_t hold_action;
+    uint8_t released_mask;          // bit 0 FS1, bit 1 FS2: released at release_ms
     uint32_t press_ms;
+    uint32_t release_ms;
 } OpenRigFootswitches;
 
 static OpenRigButtonSettings settings;
@@ -404,6 +409,13 @@ static void openrig_footswitch_begin_both(uint32_t now_ms)
     }
 }
 
+static void openrig_footswitch_released(uint8_t mask, uint32_t now_ms)
+{
+    footswitch.state = OPENRIG_FOOTSWITCH_IDLE;
+    footswitch.released_mask = mask;
+    footswitch.release_ms = now_ms;
+}
+
 void openrig_buttons_footswitch_poll(uint8_t fs1_down, uint8_t fs2_down, uint32_t now_ms)
 {
     uint32_t held = now_ms - footswitch.press_ms;
@@ -412,7 +424,14 @@ void openrig_buttons_footswitch_poll(uint8_t fs1_down, uint8_t fs2_down, uint32_
     switch (footswitch.state)
     {
         case OPENRIG_FOOTSWITCH_IDLE:
-            if (fs1_down && fs2_down)
+            if ((fs1_down || fs2_down) &&
+                ((((fs1_down ? 1U : 0U) | (fs2_down ? 2U : 0U)) & footswitch.released_mask) != 0) &&
+                ((now_ms - footswitch.release_ms) < OPENRIG_REARM_MS))
+            {
+                // Chatter of a switch just released: wait until it is really up.
+                footswitch.state = OPENRIG_FOOTSWITCH_WAIT_RELEASE;
+            }
+            else if (fs1_down && fs2_down)
                 openrig_footswitch_begin_both(now_ms);
             else if (fs1_down || fs2_down)
             {
@@ -455,9 +474,13 @@ void openrig_buttons_footswitch_poll(uint8_t fs1_down, uint8_t fs2_down, uint32_
             }
             else
             {
-                if (footswitch.started && !footswitch.press_done)
+                // Released: a tap shorter than the press window is still a press, as the other
+                // switch didn't join it.
+                if (!footswitch.started)
+                    openrig_footswitch_begin();
+                if (!footswitch.press_done)
                     openrig_button_run(footswitch.right ? OPENRIG_BUTTON_FS2_PRESS : OPENRIG_BUTTON_FS1_PRESS);
-                footswitch.state = OPENRIG_FOOTSWITCH_IDLE;
+                openrig_footswitch_released(footswitch.right ? 2U : 1U, now_ms);
             }
         } break;
 
@@ -465,7 +488,10 @@ void openrig_buttons_footswitch_poll(uint8_t fs1_down, uint8_t fs2_down, uint32_
             if (!fs1_down || !fs2_down)
             {
                 openrig_button_run(OPENRIG_BUTTON_BOTH_PRESS);
-                footswitch.state = OPENRIG_FOOTSWITCH_WAIT_RELEASE;
+                if (!fs1_down && !fs2_down)
+                    openrig_footswitch_released(3U, now_ms);
+                else
+                    footswitch.state = OPENRIG_FOOTSWITCH_WAIT_RELEASE;
             }
             else if (held >= hold_ms)
             {
@@ -477,7 +503,7 @@ void openrig_buttons_footswitch_poll(uint8_t fs1_down, uint8_t fs2_down, uint32_
         case OPENRIG_FOOTSWITCH_WAIT_RELEASE:
         default:
             if (!fs1_down && !fs2_down)
-                footswitch.state = OPENRIG_FOOTSWITCH_IDLE;
+                openrig_footswitch_released(3U, now_ms);
             break;
     }
 }

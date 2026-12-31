@@ -53,7 +53,7 @@ LV_FONT_DECLARE(openrig_bold_22);
 LV_FONT_DECLARE(openrig_bold_18);
 LV_FONT_DECLARE(openrig_bold_16);
 
-#define OPENRIG_UI_VERSION          "0.4.3"
+#define OPENRIG_UI_VERSION          "0.4.4"
 #define OPENRIG_UI_REFRESH_MS       40
 #define OPENRIG_UI_COLOR_BG         0x000000
 #define OPENRIG_UI_COLOR_TILE       0x24201D

@@ -262,13 +262,13 @@ static void test_footswitches(void)
     reset_calls();
     footswitches(1, 0, 60);
     assert(strcmp(calls, "step-1;") == 0);
-    footswitches(0, 0, 40);
+    footswitches(0, 0, 60);
     footswitches(0, 1, 200);
-    footswitches(0, 0, 40);
+    footswitches(0, 0, 60);
     footswitches(0, 1, 3100);
-    footswitches(0, 0, 40);
+    footswitches(0, 0, 60);
     footswitches(1, 1, 500);
-    footswitches(0, 0, 40);
+    footswitches(0, 0, 60);
     assert(strcmp(calls, "step-1;step1;tuner;") == 0);
 
     // FS1+FS2 press mapped: switches landing 40 ms apart are a combination.
@@ -277,7 +277,7 @@ static void test_footswitches(void)
     reset_calls();
     footswitches(1, 0, 40);
     footswitches(1, 1, 100);
-    footswitches(0, 0, 40);
+    footswitches(0, 0, 60);
     assert(calls[0] == 0);
     assert(openrig_buttons_stage_screen_requests() == stage + 1);
 
@@ -287,26 +287,36 @@ static void test_footswitches(void)
     footswitches(1, 0, 40);
     assert(strcmp(calls, "step-1;") == 0);
     footswitches(1, 1, 200);
-    footswitches(0, 0, 40);
+    footswitches(0, 0, 60);
     assert(strcmp(calls, "step-1;") == 0);
     assert(openrig_buttons_stage_screen_requests() == stage + 1);
+
+    // A tap shorter than the window still runs, on release; chatter just after it is ignored.
+    reset_calls();
+    footswitches(1, 0, 40);
+    assert(calls[0] == 0);
+    footswitches(0, 0, 20);
+    assert(strcmp(calls, "step-1;") == 0);
+    footswitches(1, 0, 20);
+    footswitches(0, 0, 60);
+    assert(strcmp(calls, "step-1;") == 0);
 
     // With FS1+FS2 hold mapped, the press runs on release and the hold after the hold time.
     openrig_button_set_action(OPENRIG_BUTTON_BOTH_HOLD, OPENRIG_ACTION_LOOPER_SCREEN);
     looper = openrig_buttons_looper_screen_requests();
     footswitches(1, 1, 500);
-    footswitches(0, 0, 40);
+    footswitches(0, 0, 60);
     assert(openrig_buttons_stage_screen_requests() == stage + 2);
     assert(openrig_buttons_looper_screen_requests() == looper);
     footswitches(1, 1, 3100);
-    footswitches(0, 0, 40);
+    footswitches(0, 0, 60);
     assert(openrig_buttons_stage_screen_requests() == stage + 2);
     assert(openrig_buttons_looper_screen_requests() == looper + 1);
 
     // FS2 waits for release (it has a hold), so FS1 can still join it a second later.
     footswitches(0, 1, 1000);
     footswitches(1, 1, 200);
-    footswitches(0, 0, 40);
+    footswitches(0, 0, 60);
     assert(openrig_buttons_stage_screen_requests() == stage + 3);
     assert(strcmp(calls, "step-1;") == 0);
 
@@ -314,7 +324,7 @@ static void test_footswitches(void)
     tuner_on = 1;
     reset_calls();
     footswitches(1, 1, 100);
-    footswitches(0, 0, 40);
+    footswitches(0, 0, 60);
     assert(strcmp(calls, "set_tuner0;") == 0);
     assert(openrig_button_last(NULL) == OPENRIG_BUTTON_BOTH_PRESS);
 
@@ -322,7 +332,7 @@ static void test_footswitches(void)
     footswitch_layout = OPENRIG_FOOTSWITCH_LOOPER;
     reset_calls();
     footswitches(1, 0, 100);
-    footswitches(0, 0, 40);
+    footswitches(0, 0, 60);
     assert(strcmp(calls, "next_loop;") == 0);
     footswitch_layout = OPENRIG_FOOTSWITCH_MAPPED;
     openrig_buttons_reset();
